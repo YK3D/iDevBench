@@ -106,7 +106,7 @@ picks a sound under it. The effects are the HyperFrames media-use skill's bundle
 
 Vercel, with `website` as the project's root directory (`vercel.json` holds the build settings, rewrites,
 caching and security headers). Production deploys from `main`; `dev` deploys to
-[iphone-spoofer-dev.vercel.app](https://iphone-spoofer-dev.vercel.app). The site sets no cookies and loads
+[idevbench-dev.vercel.app](https://idevbench-dev.vercel.app). The site sets no cookies and loads
 no analytics; it talks only to OpenFreeMap (map tiles), routing.openstreetmap.de (demo routes) and GitHub
 (release versions, through its own `/api/releases`). Pushes that only touch `website/` don't publish app
 test builds (see `paths-ignore` in `.github/workflows/release.yml`).
