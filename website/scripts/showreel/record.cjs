@@ -203,6 +203,7 @@ class Recorder {
   async type(text, framesPerKey = 2) {
     for (const ch of text) {
       await this.page.keyboard.type(ch);
+      await this.mark("sfx:key");
       for (let i = 0; i < framesPerKey; i++) await this.frame();
     }
   }
@@ -224,6 +225,7 @@ class Recorder {
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     for (const ch of text) {
       await this.page.evaluate((c) => __demo.term.key(c), ch);
+      await this.mark("sfx:key");
       const n = 1 + (rnd() < 0.3 ? 1 : 0) + (ch === " " && rnd() < 0.35 ? 1 : 0);
       for (let i = 0; i < n; i++) await this.frame();
     }
@@ -231,6 +233,7 @@ class Recorder {
   // a tool call as the terminal shows it, then the real call to the app, then its result line
   async tool(name, args, shown, result) {
     await this.page.evaluate(([n, a]) => __demo.term.tool(n, a), [name, shown]);
+    await this.mark("sfx:line");
     const value = args === null ? null : await this.settle(mcp(name, args));
     if (result !== undefined) await this.page.evaluate((r) => __demo.term.result(r), typeof result === "function" ? result(value) : result);
     return value;
@@ -249,6 +252,7 @@ class Recorder {
   }
   async phonePress(down) {
     await this.page.evaluate((d) => __demo.press(d), down);
+    if (down) await this.mark("sfx:tap");
     await this.frame();
   }
 }
@@ -509,9 +513,20 @@ const DEVICE_PROBE = () => {
       await rec.until(() => mirror.status.state === "on");
       await page.evaluate(() => { __demo.install(); __demo.screenOn(); });
       await rec.mark("phone", "#mirror-canvas");
-      await rec.hold(500);
-      await rec.moveTo({ x: VIEW.width - 60, y: VIEW.height - 40 }, { min: 500, max: 700 });
       await rec.hold(700);
+      // a click on the picture is a tap on the iPhone (the Simulator ignores it; the stand-in opens the app)
+      await rec.click(await page.evaluate(() => __demo.iconRect("weather")), { min: 420 });
+      await page.evaluate(() => __demo.openApp("weather"));
+      await rec.mark("sfx:open");
+      await rec.mark("tap-weather", "#mirror-canvas");
+      await rec.hold(1500);
+      await rec.mark("home", '#mirror-tools button[data-button="home"]');
+      await rec.click(await center(page, '#mirror-tools button[data-button="home"]'), { min: 420 });
+      await page.evaluate(() => __demo.closeApp());
+      await rec.mark("sfx:close");
+      await rec.hold(700);
+      await rec.moveTo({ x: VIEW.width - 60, y: VIEW.height - 40 }, { min: 500, max: 700 });
+      await rec.hold(500);
     });
 
     // 7. An AI agent (Claude Code, connected to the app's MCP server) drives the iPhone from the
@@ -570,6 +585,7 @@ const DEVICE_PROBE = () => {
       await rec.phonePress(false);
       await rec.mark("tapped");
       await page.evaluate(() => __demo.openApp("findmy"));
+      await rec.mark("sfx:open");
       await rec.hold(200);
       await rec.phoneMove({ x: 330, y: 470 }, { min: 500 });
       await page.evaluate(() => __demo.cursorShow(false));
@@ -609,6 +625,7 @@ const DEVICE_PROBE = () => {
       await rec.hold(200);
       await rec.phonePress(true);
       await page.evaluate(() => __demo.closeApp());
+      await rec.mark("sfx:close");
       await rec.phoneMove({ x: 195, y: 610 }, { min: 300, max: 300 });
       await rec.phonePress(false);
       await rec.hold(350);
@@ -642,6 +659,7 @@ const DEVICE_PROBE = () => {
         await rec.hold(180);
         rec.dragging = null;
         await page.evaluate(([x, t, n]) => __demo.drop(x, t, n), [app, target, name || null]);
+        await rec.mark("sfx:pop");
         await rec.phonePress(false);
         await rec.mark(`drop-${i}`);
         await rec.hold(i < 2 ? 380 : 160);

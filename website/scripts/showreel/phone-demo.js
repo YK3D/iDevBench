@@ -73,6 +73,8 @@
     return `<i style="background:linear-gradient(180deg,${c1},${c2})"></i>`;
   }).join("")}</div></div>`;
 
+  // a cloud, with the sun behind it when `sun`
+  const WSVG = (sun) => `<svg viewBox="0 0 24 24">${sun ? '<circle cx="9" cy="8.5" r="3.6" fill="#ffd54a"/>' : ""}<path fill="#fff" d="M17.3 19.5H8.2a4.3 4.3 0 1 1 1.3-8.4 5.3 5.3 0 0 1 9.7 1.9 3.3 3.3 0 0 1-1.9 6.5z"/></svg>`;
   const SPARK = '<svg viewBox="0 0 24 24" class="spark"><path fill="currentColor" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>';
 
   const css = `
@@ -124,10 +126,25 @@
     backdrop-filter: blur(16px); font-size: 14px; font-weight: 600; opacity: 0; transform: scale(.8); transition: opacity .22s, transform .22s; }
   .jiggle .dp-done { opacity: 1; transform: none; }
   .jiggle .dp-search, .jiggle .dp-status .dp-sicons { opacity: 0; transition: opacity .2s; }
-  #dp-app { position: absolute; inset: 0; background: #f2f1ec; overflow: hidden; opacity: 0; border-radius: 48px;
+  .dp-appview { position: absolute; inset: 0; background: #f2f1ec; overflow: hidden; opacity: 0; border-radius: 48px;
     transform-origin: var(--ox) var(--oy); transform: scale(.16); z-index: 3;
     transition: transform .46s cubic-bezier(.2,.85,.2,1), opacity .2s, border-radius .46s cubic-bezier(.2,.85,.2,1); }
-  #dp-app.open { opacity: 1; transform: none; border-radius: 0; }
+  .dp-appview.open { opacity: 1; transform: none; border-radius: 0; }
+  /* a weather app, for the person's own taps in the mirroring take */
+  #dp-weather { background: linear-gradient(180deg, #2f6fcf 0%, #5d9be6 55%, #8fbdee 100%); color: #fff; }
+  .dw-top { text-align: center; padding-top: 92px; }
+  .dw-city { font-size: 32px; font-weight: 500; letter-spacing: -.01em; }
+  .dw-temp { font-size: 96px; font-weight: 200; line-height: 1; margin: 2px 0 0 26px; letter-spacing: -.04em; }
+  .dw-cond, .dw-hl { font-size: 19px; font-weight: 500; opacity: .92; }
+  .dw-card { margin: 26px 16px 0; padding: 12px 14px; border-radius: 16px; background: rgba(255,255,255,.16); backdrop-filter: blur(14px); }
+  .dw-cap { font-size: 13.5px; padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,.25); }
+  .dw-hours { display: flex; justify-content: space-between; padding-top: 10px; font-size: 14px; font-weight: 500; text-align: center; }
+  .dw-hours div { display: grid; gap: 7px; justify-items: center; }
+  .dw-hours svg, .dw-days svg { width: 24px; height: 24px; }
+  .dw-days div { display: grid; grid-template-columns: 52px 30px 1fr; align-items: center; gap: 10px; padding: 9px 0; font-size: 16px; font-weight: 500;
+    border-top: 1px solid rgba(255,255,255,.2); }
+  .dw-days div:first-child { border-top: 0; }
+  .dw-days i { height: 5px; border-radius: 3px; background: linear-gradient(90deg, #8fd3ff, #ffd36b); }
   #dp-map { position: absolute; left: 0; top: 0; width: ${PW}px; height: 600px; background: #ece9e1; }
   .dp-me { position: absolute; left: 195px; top: 300px; width: 0; height: 0; z-index: 450; }
   .dp-me .halo { position: absolute; left: -45px; top: -45px; width: 90px; height: 90px; border-radius: 50%; background: rgba(48,140,255,.22);
@@ -237,7 +254,13 @@
         <div class="dp-search"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.5-4.5"/></svg>Search</div>
         <div class="dp-dock"></div>
       </div>
-      <div id="dp-app" style="--ox:151px;--oy:297px">
+      <div id="dp-weather" class="dp-appview">${status(false)}
+        <div class="dw-top"><div class="dw-city">London</div><div class="dw-temp">12°</div><div class="dw-cond">Partly Cloudy</div><div class="dw-hl">H:14°  L:8°</div></div>
+        <div class="dw-card"><div class="dw-cap">Clouds clearing this afternoon, with sunny spells later.</div>
+          <div class="dw-hours">${["Now 12", "13 13", "14 14", "15 14", "16 13", "17 11"].map((h, i) => { const [a, b] = h.split(" "); return `<div><span>${a}</span>${WSVG(i < 3)}<span>${b}°</span></div>`; }).join("")}</div></div>
+        <div class="dw-card dw-days">${[["Today", 8, 14], ["Tue", 7, 13], ["Wed", 9, 15], ["Thu", 6, 11], ["Fri", 8, 12]].map(([d, l, h], i) => `<div><span>${d}</span>${WSVG(i % 2 === 0)}<i style="margin-left:${(l - 6) * 8}px;margin-right:${(16 - h) * 8}px"></i></div>`).join("")}</div>
+      </div>
+      <div id="dp-app" class="dp-appview" style="--ox:151px;--oy:297px">
         <div class="dp-me"><div class="halo"></div><div class="pin"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg></div></div>
         ${status(true)}
         <div class="dp-sheet"><div class="dp-handle"></div><h4>Devices</h4>
@@ -262,7 +285,7 @@
     D.items = GRID.map((app, i) => ({ id: app, apps: [app], name: NAMES[app], el: make(app, i, false) }));
     DOCK.forEach((app, i) => { const el = make(app, i, true); el.style.transform = `translate(${COLS[i]}px, ${785}px)`; });
     D.layout(true);
-    D.el = { root, inner: root.querySelector("#dp-in"), home: root.querySelector("#dp-home"), app: root.querySelector("#dp-app"),
+    D.el = { root, inner: root.querySelector("#dp-in"), home: root.querySelector("#dp-home"), app: root.querySelector("#dp-app"), weather: root.querySelector("#dp-weather"),
       cursor: root.querySelector("#dp-cursor"), homebar: root.querySelector(".dp-homebar") };
     // the canvas at the phone's real size, so the app lays the picture out as it would a real one
     const c = document.getElementById("mirror-canvas");
@@ -323,18 +346,25 @@
   const ready0 = window.__showreel && window.__showreel.mapReady;
   if (ready0) window.__showreel.mapReady = () => ready0() && D.glReady();
 
+  // Find My (`findmy`) or the weather app opens out of its icon; closing shrinks it back
   D.openApp = (id) => {
-    const p = D.at(id);
-    D.el.app.style.setProperty("--ox", `${p.x}px`);
-    D.el.app.style.setProperty("--oy", `${p.y}px`);
-    D.el.app.classList.add("open");
+    const p = D.at(id), el = id === "weather" ? D.el.weather : D.el.app;
+    el.style.setProperty("--ox", `${p.x}px`);
+    el.style.setProperty("--oy", `${p.y}px`);
+    el.classList.add("open");
     D.el.home.classList.add("behind");
-    D.el.homebar.classList.add("dark");
+    D.el.homebar.classList.toggle("dark", id !== "weather");
   };
   D.closeApp = () => {
-    D.el.app.classList.remove("open");
+    for (const el of [D.el.app, D.el.weather]) el.classList.remove("open");
     D.el.home.classList.remove("behind");
     D.el.homebar.classList.remove("dark");
+  };
+  // the page position of an app icon's centre, for the person's own pointer
+  D.iconRect = (id) => {
+    const it = D.items.find((x) => x.id === id);
+    const r = it.el.querySelector(".dp-tile").getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   };
 
   // ---- the agent's pointer

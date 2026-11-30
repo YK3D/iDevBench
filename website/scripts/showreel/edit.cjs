@@ -110,17 +110,29 @@ function footage(name, o) {
   s.dur = o.dur != null ? o.dur : timeOf(s, to);
   return s;
 }
-// title card: lines of words; a word in [brackets] is in the accent colour
-function card(text, { dur = 1500, gap = 120, outMs = 320, start = 60 } = {}) {
-  let at = start;
-  const lines = text.split("\n").map((line) => line.split(" ").map((w) => {
-    const word = { text: w.replace(/[[\]]/g, ""), accent: /^\[.*\]$/.test(w) || /^\[/.test(w), at };
+// The words (script.json) and how long each voiceover line is: a moment lasts as long as the longer
+// of its two voiceovers, so the three versions (no voice, plain, described) share one picture.
+const SCRIPT = require("./script.json");
+const VO_DIR = path.join(__dirname, "vo");
+const voLen = {};
+for (const f of fs.existsSync(VO_DIR) ? fs.readdirSync(VO_DIR) : []) {
+  if (f.endsWith(".mp3")) voLen[f.slice(0, -4)] = +execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path.join(VO_DIR, f)]).toString();
+}
+const need = (key) => Math.max(voLen[`${key}.told`] || 0, voLen[`${key}.plain`] || 0);
+
+// title card (`key` in script.json): lines of words; words in [brackets] are in the accent colour
+function card(key, { dur = 1100, gap = 120, outMs = 320, start = 60 } = {}) {
+  let at = start, inside = false;
+  const lines = SCRIPT[key].screen.split("\n").map((line) => line.split(" ").map((w) => {
+    if (w.startsWith("[")) inside = true;
+    const word = { text: w.replace(/[[\]]/g, ""), accent: inside, at };
+    if (w.endsWith("]")) inside = false;
     at += gap;
     return word;
   }));
-  return { kind: "card", dur, outMs, lines, id: text };
+  return { kind: "card", key, dur: Math.max(dur, need(key) * 1000 + 450), outMs, lines, id: key };
 }
-const logo = (dur, tagline) => ({ kind: "logo", dur, tagline });
+const logo = (key) => ({ kind: "logo", key, dur: Math.max(3300, need(key) * 1000 + 800), tagline: SCRIPT[key].screen });
 
 // source frame for a time in a footage shot; `ramp` is [[ms, speed], ...] (piecewise constant)
 function srcFrame(s, t) {
@@ -206,7 +218,10 @@ function frameSpec(s, t, url) {
   const fin = s.fadeIn ? E.out(clamp(t / s.fadeIn, 0, 1)) : 1;
   const fout = s.fadeOut ? 1 - E.in(clamp((t - (s.dur - s.fadeOut)) / s.fadeOut, 0, 1)) : 1;
   const vis = Math.min(fin, fout);
+  const cap = (s.captions || []).find((c) => t >= c.t0 && t < c.t1);
+  const capA = cap ? Math.min(E.out(clamp((t - cap.t0) / 240, 0, 1)), 1 - E.in(clamp((t - (cap.t1 - 200)) / 200, 0, 1)), fout) : 0;
   return {
+    caption: cap ? { text: cap.text, a: capA } : null,
     glow: 0.12,
     vignette: clamp((c0.z - 1) / 2, 0, 1) * 0.22,
     layers: [{
@@ -222,8 +237,31 @@ function frameSpec(s, t, url) {
 
 // ---------------------------------------------------------------- the edit
 function edit() {
-  const shots = require("./shots.cjs")({ take, has, footage, card, logo, fit, bound, timeOf, FULL, VIEW, FPS });
+  const shots = require("./shots.cjs")({ take, has, footage, card, logo, fit, bound, timeOf, FULL, VIEW, FPS, need, script: SCRIPT });
   return shots;
+}
+
+// When each sound plays (ms from the start), for mix.py: effects at the moments the recorder noted
+// (clicks, keys, taps, folders, apps opening, a route built, a jump, an answer) and at each title, and
+// the voiceover lines at their card or subtitle.
+const MARK_SFX = { "sfx:key": "key", "sfx:line": "line", "sfx:tap": "tap", "sfx:pop": "pop", "sfx:open": "open", "sfx:close": "close",
+  built: "done", jumped: "jump", answer: "answer" };
+function soundPlan(shots) {
+  const sfx = [], vo = [];
+  let at = 0;
+  for (const s of shots) {
+    if (s.kind === "card") { sfx.push({ t: at, name: "card" }); vo.push({ t: at + 150, key: s.key }); }
+    if (s.kind === "logo") { sfx.push({ t: at + 380, name: "logo" }); vo.push({ t: at + 700, key: s.key }); }
+    if (s.kind === "footage") {
+      const tk = s.take, f1 = srcFrame(s, s.dur);
+      const inShot = (f) => f >= s.from && f < f1;
+      if (s.pointer) for (const f of tk.presses) if (inShot(f)) sfx.push({ t: at + timeOf(s, f), name: "click" });
+      for (const m of tk.marks) if (MARK_SFX[m.name] && inShot(m.f)) sfx.push({ t: at + timeOf(s, m.f), name: MARK_SFX[m.name] });
+      for (const c of s.captions || []) vo.push({ t: at + c.t0 + 120, key: c.key });
+    }
+    at += s.dur;
+  }
+  return { total: at, sfx: sfx.sort((a, b) => a.t - b.t), vo };
 }
 
 // ---------------------------------------------------------------- render
@@ -244,6 +282,9 @@ async function encode(master) {
 (async () => {
   if (process.env.MASTER) return encode(process.env.MASTER);
   const shots = edit();
+  const plan = soundPlan(shots);
+  fs.writeFileSync(process.env.PLAN || path.join(RAW, "plan.json"), JSON.stringify(plan, null, 1));
+  if (process.env.PLAN_ONLY) { console.log(`${(plan.total / 1000).toFixed(2)} s, ${plan.sfx.length} effects, ${plan.vo.length} lines`); return; }
   const starts = [];
   let total = 0;
   for (const s of shots) { starts.push(total); total += s.dur; }
