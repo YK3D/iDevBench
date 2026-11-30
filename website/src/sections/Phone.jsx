@@ -5,7 +5,7 @@ const ITEMS = [
     key: "mirroring",
     title: "See its screen, and use it.",
     clip: "mirroring",
-    label: "The Mirroring section: Start mirroring, and the iPhone's home screen appears in the app; then its apps are dragged into folders",
+    label: "The Mirroring section: Start mirroring, and the iPhone's home screen appears in the app; a click on it opens Weather and the Home button beside it goes back; then an AI assistant drags the apps into folders",
     body: "With iOS 27 or newer, the iPhone's screen appears live in the app over the USB cable, with its sound. Click to tap, drag to swipe and type on your keyboard.",
     specs: [
       "Home, Lock, Volume, Mute and Siri, plus the app switcher, Control Centre, notifications and Back",

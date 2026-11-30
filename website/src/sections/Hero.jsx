@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import SplitText from "../components/reactbits/SplitText.jsx";
-import DecryptedText from "../components/reactbits/DecryptedText.jsx";
 import AppWindow from "../components/AppWindow.jsx";
 import Clip from "../components/Clip.jsx";
 import Icon from "../components/Icon.jsx";
@@ -8,43 +7,42 @@ import { go } from "../components/Header.jsx";
 import { gsap, prefersReducedMotion } from "../lib/motion.js";
 import { formatSize, useReleases } from "../lib/releases.js";
 
-const PLACES = [
-  ["Trafalgar Square, London", 51.50803, -0.12807],
-  ["Eiffel Tower, Paris", 48.85837, 2.29448],
-  ["Shibuya Crossing, Tokyo", 35.65952, 139.70056],
-  ["Times Square, New York", 40.758, -73.98557],
-  ["Opera House, Sydney", -33.85678, 151.2153],
-];
+// The tour plays silently; these play its soundtracks alongside it (public/media/showreel-*.m4a).
+const SOUNDS = [["", "Off"], ["effects", "Effects"], ["voice", "Voice"], ["told", "Voice + description"]];
 
-const fmt = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(5);
-
-function DeviceCard() {
-  const [i, setI] = useState(0);
+// One soundtrack, kept in step with the silent video: it follows play, pause and the loop back to
+// the start, and the tour starts again from the top when a soundtrack is picked.
+function useSoundtrack(root, sound) {
+  const audio = useRef(null);
   useEffect(() => {
-    if (prefersReducedMotion()) return undefined;
-    const id = setInterval(() => { if (!document.hidden) setI((n) => (n + 1) % PLACES.length); }, 3000);
-    return () => clearInterval(id);
-  }, []);
-  const [name, lat, lon] = PLACES[i];
-  return (
-    <div className="device-card" aria-live="off">
-      <div className="dc-head">
-        <span className="dc-dot" />
-        <span>Simulated iPhone</span>
-        <span className="dc-usb mono">USB</span>
-      </div>
-      <div className="dc-coords mono tnum">
-        <DecryptedText key={`a${i}`} text={fmt(lat)} animateOn="view" sequential speed={20} characters="0123456789" className="dc-real" encryptedClassName="dc-enc" />
-        <DecryptedText key={`b${i}`} text={fmt(lon)} animateOn="view" sequential speed={20} characters="0123456789" className="dc-real" encryptedClassName="dc-enc" />
-      </div>
-      <div className="dc-place">{name}</div>
-    </div>
-  );
+    const v = root.current && root.current.querySelector(".hero-window video");
+    if (!v || !sound) return undefined;
+    const a = audio.current || (audio.current = new Audio());
+    a.src = `/media/showreel-${sound}.m4a`;
+    const sync = () => { if (Math.abs(a.currentTime - v.currentTime) > 0.25) a.currentTime = v.currentTime; };
+    const play = () => { sync(); a.play().catch(() => {}); };
+    const pause = () => a.pause();
+    v.currentTime = 0;
+    a.currentTime = 0;
+    v.play().catch(() => {});
+    if (!v.paused) play();
+    v.addEventListener("play", play);
+    v.addEventListener("pause", pause);
+    v.addEventListener("timeupdate", sync);
+    return () => {
+      a.pause();
+      v.removeEventListener("play", play);
+      v.removeEventListener("pause", pause);
+      v.removeEventListener("timeupdate", sync);
+    };
+  }, [root, sound]);
 }
 
 export default function Hero() {
   const releases = useReleases();
   const root = useRef(null);
+  const [sound, setSound] = useState("");
+  useSoundtrack(root, sound);
   const s = releases.status === "ok" ? releases.standalone : null;
 
   useEffect(() => {
@@ -57,7 +55,6 @@ export default function Hero() {
         { rotateX: 16, scale: 0.93, transformOrigin: "50% 0%" },
         { rotateX: 0, scale: 1, ease: "none", scrollTrigger: { trigger: ".hero-visual", start: "top 85%", end: "top 20%", scrub: 0.6 } }
       );
-      gsap.to(".device-card", { y: -60, ease: "none", scrollTrigger: { trigger: ".hero-visual", start: "top 70%", end: "bottom top", scrub: true } });
       gsap.to(".hero-contours", { yPercent: 18, ease: "none", scrollTrigger: { trigger: root.current, start: "top top", end: "bottom top", scrub: true } });
     }, root);
     return () => ctx.revert();
@@ -110,10 +107,15 @@ export default function Hero() {
               name="showreel"
               startDelay={900}
               preload="metadata"
-              label="A quick tour of the app: three checkpoints placed in London, reordered and built into a car route; the route played back with the live speed and heading; a search for the Eiffel Tower and a jump there; driving with the joystick; map styles and colour themes; screen mirroring; then Claude Code, connected to the app, drives the iPhone to Heathrow, checks it in Find My on the mirrored screen and sorts the home screen into folders (the phone screen is a stand-in drawn for the recording)"
+              label="A tour of the app, with subtitles: a search for the Eiffel Tower and a jump there; a car route planned across London and played at real speeds; driving with the joystick; the iPhone's screen mirrored and tapped from the PC; Claude, connected to the app, driving the iPhone to Heathrow, checking it in Find My and sorting the home screen into folders (the phone screen is a stand-in drawn for the recording); map styles and colour themes"
             />
           </AppWindow>
-          <DeviceCard />
+          <div className="sound-pick mono" role="group" aria-label="Sound for the tour">
+            <span>Sound</span>
+            {SOUNDS.map(([id, label]) => (
+              <button key={label} type="button" aria-pressed={sound === id} onClick={() => setSound(id)}>{label}</button>
+            ))}
+          </div>
         </div>
       </div>
     </section>

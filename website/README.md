@@ -4,7 +4,7 @@ The project's site, [idevbench.vercel.app](https://idevbench.vercel.app): what t
 (location, screen mirroring, AI agents), the downloads, a smaller version of the app that runs in the browser (teleport, road routes with the
 app's speed engine, playback and a joystick, with a simulated iPhone), and the Terms, Privacy Policy,
 Licence, Third-party notices and Changelog as pages. Vite + React, Lenis smooth scrolling, GSAP
-ScrollTrigger animations, two React Bits components (`src/components/reactbits`). Dark only.
+ScrollTrigger animations, a React Bits component (`src/components/reactbits`). Dark only.
 
 ```bash
 cd website
@@ -82,6 +82,25 @@ The same footage makes the site's mirroring and agent clips, without the title c
 CLIP=1 ONLY=mirror,agent-folders NAME=mirroring OUT_W=1280 node website/scripts/showreel/edit.cjs
 CLIP=1 ONLY=agent-route NAME=agent OUT_W=1280 node website/scripts/showreel/edit.cjs
 ```
+
+### Words and sound
+
+The title cards and the subtitles under the footage come from `scripts/showreel/script.json`, which also
+holds the two voiceovers: `plain` reads what is on screen, `told` reads it and briefly says what is
+happening. `vo/` holds both as recorded lines (ElevenLabs, voice "Matilda", model Eleven v4); a scene lasts
+as long as its longer line, so all versions share one picture. `edit.cjs` also writes `plan.json`: when
+each sound effect plays (the clicks, keys, taps and other moments the recorder noted) and when each line
+starts. `mix.py` turns it into three soundtracks and full videos:
+
+```bash
+KEEP_MASTER=/tmp/master.mp4 PLAN=/tmp/plan.json node website/scripts/showreel/edit.cjs
+python3 website/scripts/showreel/mix.py /tmp/plan.json /tmp/master.mp4 /tmp/showreel-sound
+```
+
+`showreel-effects` (effects only), `showreel-voice` (plain voiceover) and `showreel-told` (described):
+each as an `.mp4` to share and an `.m4a` that the site plays alongside its silent video when a visitor
+picks a sound under it. The effects are the HyperFrames media-use skill's bundled set (Pixabay licence);
+`SFX_DIR` points elsewhere.
 
 ## Hosting
 
