@@ -2613,6 +2613,7 @@ async function joySend(moving, bearing) {
   joyLast = key;
   try {
     await api("/api/joystick", { body: { moving, bearing, speed_kmh: speed } });
+    if (moving) poll(); // otherwise the idle 2 s poll leaves the marker frozen for up to 2 s after a press
     $("joy-info").textContent = moving ? `Moving ${Math.round(bearing)}° at ${speed} km/h` : "Holding position";
   } catch (e) { joyLast = ""; toast(e.message, true); }
 }
