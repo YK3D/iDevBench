@@ -3,11 +3,10 @@
 // Camera keyframes are placed at moments the recorder saved (pointer presses, marks), so a new
 // recording with slightly different timing still cuts together.
 //
-// The story goes from the simplest idea to the most advanced: what the app is, a jump to a place,
-// a trip on real roads, driving it live, the iPhone's screen, an AI assistant using both, and last
-// the look of the app. Each title card and subtitle comes from script.json; a scene lasts at least
-// as long as its longer (described) voiceover, so the three versions share one picture.
-module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FPS, need, script }) => {
+// A promo, about a minute: each feature gets a short title card and a few seconds of the best of its
+// footage, sped up where nothing new happens. The voiceover (script.json, vo/) says the title and one
+// line over the card and the footage after it; the features are examples, not a how-to.
+module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FPS, script }) => {
   const shots = [];
   const zoom = (c, k) => bound({ ...c, z: c.z * k });
   const shift = (c, dx, dy) => bound({ ...c, x: c.x + dx, y: c.y + dy });
@@ -34,167 +33,116 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
   }
   const deviceAt = (tk, f) => (tk.frames[f] && tk.frames[f].p) || null;
 
-  // Playback speed through a shot and its subtitles. `points` are speed changes by source frame
-  // ([[frame, speed], ...], real speed before the first); `caps` are the subtitles ([[frame, key]]),
-  // each shown until the next one, the last until `endF`. Where a subtitle's voiceover needs longer
-  // than the footage under it, that stretch plays slower (down to half speed).
-  function pace(s, points, caps, endF) {
-    const speedAt = (f) => { let v = 1; for (const [pf, pv] of points) if (f >= pf) v = pv; return v; };
-    const ends = [...caps.slice(1).map((c) => c[0]), endF];
-    const breaks = [...new Set([s.from, ...points.map((p) => p[0]), ...caps.map((c) => c[0]), endF])]
-      .filter((f) => f >= s.from && f <= endF).sort((a, b) => a - b);
-    const natural = (a, b) => {
-      let ms = 0;
-      for (let i = 0; i < breaks.length - 1; i++) {
-        const lo = Math.max(a, breaks[i]), hi = Math.min(b, breaks[i + 1]);
-        if (hi > lo) ms += ((hi - lo) / FPS) * 1000 / speedAt(breaks[i]);
-      }
-      return ms;
-    };
-    const factor = caps.map(([f, key], i) => {
-      const have = natural(f, ends[i]), want = need(key) * 1000 + 450;
-      return have >= want ? 1 : Math.max(0.5, have / want);
-    });
-    const slowAt = (f) => { let k = 1; caps.forEach(([cf], i) => { if (f >= cf && f < ends[i]) k = factor[i]; }); return k; };
-    let t = 0;
+  // A shot's playback speed by source frame ([[frame, speed], ...], real speed before the first), its
+  // length (to `endF`; past the take's end its last frame holds) and its one line under the footage.
+  function pace(s, points, endF, cap) {
+    const pts = [...points].sort((x, y) => x[0] - y[0]);
+    let v = 1;
+    for (const [f, sp] of pts) if (f <= s.from) v = sp;
+    s.speed = v;
     s.ramp = [];
-    for (let i = 0; i < breaks.length - 1; i++) {
-      const v = speedAt(breaks[i]) * slowAt(breaks[i]);
-      if (i === 0) s.speed = v; else s.ramp.push([t, v]);
-      t += ((breaks[i + 1] - breaks[i]) / FPS) * 1000 / v;
+    let t = 0, f0 = s.from;
+    for (const [f, sp] of pts) {
+      if (f <= s.from) continue;
+      t += ((f - f0) / FPS) * 1000 / v;
+      s.ramp.push([t, sp]);
+      f0 = f; v = sp;
     }
-    s.ramp.push([t, speedAt(endF)]);
-    s.dur = timeOf(s, endF) + 250;
-    s.captions = caps.map(([f, key], i) => ({ key, text: script[key].screen, t0: timeOf(s, f), t1: i + 1 < caps.length ? timeOf(s, caps[i + 1][0]) : s.dur - 120 }));
+    s.dur = timeOf(s, endF);
+    if (cap) s.captions = [{ key: cap, text: script[cap].screen, t0: 150, t1: s.dur - 120 }];
     return s.dur;
   }
-  const lastFrame = (tk, f) => Math.min(tk.frames.length - 1, f);
 
   // ---- what this is
-  shots.push(card("intro", { gap: 140 }));
+  shots.push(card("intro", { dur: 4000, gap: 110 }));
 
-  // ---- 1. Teleport: the Teleport tab, type a place, pick the result, Teleport here
+  // ---- Teleport: type a place, pick it, jump there
   if (has("teleport")) {
-    shots.push(card("anywhere"));
+    shots.push(card("anywhere", { dur: 950 }));
     const tk = take("teleport");
-    const [pTab, pSearch, pResult, pTeleport] = tk.presses;
-    const s = footage("teleport", { from: Math.max(0, pTab - 14), fadeIn: 260 });
-    const dur = pace(s, [[pSearch + 4, 1.3], [tk.mark("results").f - 4, 1]], [[pTab - 6, "t1"], [pTeleport - 12, "t2"]], pTeleport + 90); // past the take's end: its last frame holds
-    const tabs = fit({ x: 10, y: 140, w: 372, h: 230 }, { pad: 14 });
+    const [, pSearch, pResult, pTeleport] = tk.presses;
+    const s = footage("teleport", { from: Math.max(0, pSearch - 6), fadeIn: 200 });
+    const dur = pace(s, [[pSearch - 6, 2.2], [tk.mark("results").f - 2, 1.4], [pTeleport - 8, 1.1]], pTeleport + 34, "anywhere-cap");
     const search = fit(ptRect(tk.frames[pSearch], 360, 40), { pad: 56 });
     const results = fit(tk.mark("results").rect, { pad: 30, maxZ: 2.8 });
     const paris = fit({ x: 836 - 230, y: 400 - 140, w: 460, h: 280 }, { pad: 0 });
-    const teleport = fit(tk.mark("teleport").rect, { pad: 90 });
     s.cam = [
-      { t: 0, ...zoom(tabs, 1.08) },
-      { t: timeOf(s, pTab) + 200, ...tabs, ease: "out" },
-      { t: timeOf(s, pSearch) - 380, ...tabs, ease: "linear" },
-      { t: timeOf(s, pSearch) - 40, ...search, ease: "whip" },
-      { t: timeOf(s, tk.mark("results").f) - 300, ...zoom(search, 1.04), ease: "linear" },
+      { t: 0, ...zoom(search, 0.95) },
+      { t: timeOf(s, tk.mark("results").f) - 200, ...search, ease: "out" },
       { t: timeOf(s, tk.mark("results").f) + 60, ...results, ease: "whip" },
-      { t: timeOf(s, pResult) + 60, ...zoom(results, 1.04), ease: "linear" },
-      { t: timeOf(s, pResult) + 420, ...paris, ease: "whip" },
-      { t: timeOf(s, pTeleport) - 420, ...zoom(paris, 1.06), ease: "linear" },
-      { t: timeOf(s, pTeleport) - 60, ...teleport, ease: "whip" },
-      { t: timeOf(s, pTeleport) + 420, ...teleport, ease: "linear" },
-      { t: Math.min(dur - 200, timeOf(s, pTeleport) + 1150), ...FULL, ease: "inOut" },
+      { t: timeOf(s, pResult) + 40, ...zoom(results, 1.04), ease: "linear" },
+      { t: timeOf(s, pResult) + 380, ...paris, ease: "whip" },
+      { t: timeOf(s, pTeleport) + 200, ...zoom(paris, 1.06), ease: "linear" },
+      { t: dur, ...FULL, ease: "inOut" },
     ];
-    s.fadeOut = 280;
+    s.fadeOut = 200;
     shots.push(s);
   }
 
-  // ---- 2. Route: three checkpoints on the map, two dragged in the list, Build route, the result
+  // ---- Routes: three stops on the map, cut to the route being built, then the iPhone driving it
   if (has("route")) {
-    shots.push(card("trip"));
+    shots.push(card("roads", { dur: 1050 }));
     const tk = take("route");
     const [pa, pb, pc, , , pBuild] = tk.presses;
-    const s = footage("route", { from: Math.max(0, pa - 16), fadeIn: 380 });
-    const builtF = tk.mark("built").f;
-    const dur = pace(s, [[tk.mark("list").f + 4, 1.25], [pBuild - 8, 1], [tk.mark("build-start").f + 4, 2.4], [builtF - 3, 1]],
-      [[pa - 10, "r1"], [tk.mark("scroll").f, "r2"], [pBuild - 10, "r3"]], lastFrame(tk, builtF + 48));
     const clicks = [pa, pb, pc].map((f) => tk.frames[f]);
-    const near = (p) => fit(ptRect(p, 560, 350), { pad: 0 });
-    const all = fit(bbox(clicks), { pad: 90 });
-    const list = fit(tk.mark("list").rect, { pad: 18 });
+    const all = fit(bbox(clicks), { pad: 110 });
+    const a = footage("route", { from: Math.max(0, pa - 8), to: pc + 10, fadeIn: 200 });
+    pace(a, [[pa - 8, 1.7]], pc + 10);
+    a.cam = [{ t: 0, ...zoom(all, 1.12) }, { t: a.dur, ...all, ease: "out" }];
+    shots.push(a);
+    const builtF = tk.mark("built").f;
+    const b = footage("route", { from: pBuild - 10 });
+    const dur = pace(b, [[pBuild - 10, 1.4], [tk.mark("build-start").f + 4, 4], [builtF - 3, 1.2]], builtF + 34);
     const build = fit(tk.mark("build").rect, { pad: 64 });
-    const built = timeOf(s, builtF);
-    const scroll = timeOf(s, tk.mark("scroll").f);
-    s.cam = [
-      { t: 0, ...zoom(near(clicks[0]), 0.86) },
-      { t: timeOf(s, pa) - 40, ...near(clicks[0]), ease: "out" },
-      { t: timeOf(s, pa) + 160, ...near(clicks[0]), ease: "linear" },
-      { t: timeOf(s, pb) - 40, ...near(clicks[1]), ease: "inOut" },
-      { t: timeOf(s, pb) + 160, ...near(clicks[1]), ease: "linear" },
-      { t: timeOf(s, pc) - 40, ...near(clicks[2]), ease: "inOut" },
-      { t: timeOf(s, pc) + 200, ...near(clicks[2]), ease: "linear" },
-      { t: timeOf(s, pc) + 650, ...all, ease: "inOut" },
-      { t: scroll - 40, ...zoom(all, 1.03), ease: "linear" },
-      { t: scroll + 340, ...list, ease: "whip" },
-      { t: timeOf(s, pBuild) - 520, ...zoom(list, 1.05), ease: "linear" },
-      { t: timeOf(s, pBuild) - 90, ...build, ease: "whip" },
-      { t: built + 450, ...zoom(build, 1.06), ease: "linear" },
-      { t: Math.min(dur - 100, built + 1250), ...FULL, ease: "inOut" },
+    b.cam = [
+      { t: 0, ...zoom(build, 1.05) },
+      { t: timeOf(b, builtF) - 80, ...build, ease: "linear" },
+      { t: dur, ...FULL, ease: "whip" },
     ];
-    s.fadeOut = 280;
-    shots.push(s);
+    shots.push(b);
   }
-
-  // ---- 3. Playback: Play, then follow the iPhone along the route, the live speed, pull out
   if (has("playback")) {
     const tk = take("playback");
     const play = tk.presses[0];
-    const s = footage("playback", { from: Math.max(0, play - 20), fadeIn: 260 });
+    const s = footage("playback", { from: Math.max(0, play - 6) });
     const hudF = tk.mark("hud").f;
-    const dur = pace(s, [], [[play - 12, "p1"], [hudF - 6, "p2"]], lastFrame(tk, hudF + 120));
-    const player = fit(tk.mark("player").rect, { pad: 16 });
+    const dur = pace(s, [[play - 6, 1.6]], hudF + 54, "roads-cap");
+    const trail = follow(s, tk, play + 10, play + 70, 1.8, { dy: 40 });
     const hud = fit(tk.mark("hud").rect, { pad: 70, maxZ: 3.2 });
-    const tPlay = timeOf(s, play);
-    const f0 = play + 14, f1 = play + 14 + 66;
-    const trail = follow(s, tk, f0, f1, 1.8, { dy: 40 });
-    const tHud = Math.max(timeOf(s, f1) + 330, timeOf(s, hudF));
     s.cam = [
-      { t: 0, ...zoom(player, 1.1) },
-      { t: tPlay + 100, ...player, ease: "out" },
-      { t: tPlay + 260, ...player, ease: "linear" },
-      ...trail.map((k, i) => (i === 0 ? { ...k, t: Math.max(k.t, tPlay + 600), ease: "whip" } : k)),
-      { t: tHud, ...hud, ease: "whip" },
-      { t: tHud + 1700, ...zoom(hud, 1.06), ease: "linear" },
-      { t: Math.min(dur - 300, tHud + 2600), ...FULL, ease: "inOut" },
+      ...trail.map((k, i) => (i === 0 ? { ...k, t: 0 } : k)),
+      { t: Math.max(timeOf(s, play + 72), timeOf(s, hudF) - 200), ...hud, ease: "whip" },
+      { t: dur, ...zoom(hud, 1.05), ease: "linear" },
     ];
-    s.fadeOut = 280;
+    s.fadeOut = 200;
     shots.push(s);
   }
 
-  // ---- 4. Joystick: the pad and the iPhone moving on the map in one frame
+  // ---- Joystick: the pad and the iPhone moving on the map in one frame
   if (has("joystick")) {
-    shots.push(card("steer"));
+    shots.push(card("wheel", { dur: 900 }));
     const tk = take("joystick");
     const pads = tk.presses;
     const pPreset = pads[1];
     const last = pads[pads.length - 1];
-    const s = footage("joystick", { from: Math.max(0, pPreset - 16), fadeIn: 260 });
-    const dur = pace(s, [], [[pPreset - 10, "j1"]], lastFrame(tk, last + 40));
+    const s = footage("joystick", { from: Math.max(0, pPreset - 4), fadeIn: 200 });
+    const dur = pace(s, [[pPreset - 4, 1.7]], last + 24, "wheel-cap");
     const pad = tk.mark("pad").rect;
     const path = [];
     for (let f = pPreset; f < tk.frames.length; f += 3) { const d = deviceAt(tk, f); if (d) path.push({ x: d.dx, y: d.dy }); }
     const both = fit(union(pad, bbox(path.length ? path : [{ x: 600, y: 400 }])), { pad: 34 });
-    s.cam = [
-      { t: 0, ...zoom(both, 1.12) },
-      { t: timeOf(s, last), ...both, ease: "inOut" },
-      { t: Math.min(dur - 200, timeOf(s, last) + 900), ...zoom(both, 0.98), ease: "linear" },
-    ];
-    s.fadeOut = 280;
+    s.cam = [{ t: 0, ...zoom(both, 1.1) }, { t: dur, ...both, ease: "out" }];
+    s.fadeOut = 200;
     shots.push(s);
   }
 
-  // ---- 5. Mirroring: the Mirroring section, Start mirroring, the screen; a click on it taps the
-  //         iPhone (Weather opens), and the Home button beside it goes back
+  // ---- Mirroring: Start mirroring, the screen; a click taps the iPhone (Weather), Home goes back
   if (has("mirror")) {
-    shots.push(card("screen"));
+    shots.push(card("screen", { dur: 1000 }));
     const tk = take("mirror");
-    const [pTab, pStart, pWeather, pHome] = tk.presses;
-    const s = footage("mirror", { from: Math.max(0, pTab - 14), fadeIn: 260 });
-    const dur = pace(s, [], [[pTab - 8, "m1"], [pWeather - 12, "m2"], [pHome - 12, "m3"]], pHome + 66);
+    const [, pStart, pWeather, pHome] = tk.presses;
+    const s = footage("mirror", { from: Math.max(0, pStart - 10), fadeIn: 200 });
+    const dur = pace(s, [[pStart - 10, 1.15], [pWeather - 16, 1], [pWeather + 6, 1.25]], pHome + 24, "screen-cap");
     const side = fit(union(tk.mark("modes").rect, tk.mark("start").rect), { pad: 40, dy: 50 });
     const ph = tk.mark("phone").rect;
     const phone = bound({ x: ph.x + ph.w / 2, y: 400, z: 1.06 });
@@ -202,110 +150,82 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
     const tools = fit(union(ph, tk.mark("home").rect), { pad: 20 });
     const tOn = timeOf(s, tk.mark("phone").f);
     s.cam = [
-      { t: 0, ...zoom(side, 1.06) },
-      { t: timeOf(s, pTab) + 160, ...side, ease: "out" },
-      { t: tOn - 60, ...zoom(side, 1.04), ease: "linear" },
-      { t: tOn + 520, ...phone, ease: "whip" },
-      { t: timeOf(s, pWeather) - 260, ...zoom(phone, 1.02), ease: "linear" },
-      { t: timeOf(s, pWeather) + 380, ...phoneTop, ease: "inOut" },
-      { t: timeOf(s, pHome) - 700, ...zoom(phoneTop, 1.04), ease: "linear" },
-      { t: timeOf(s, pHome) - 120, ...tools, ease: "inOut" },
-      { t: dur, ...zoom(tools, 1.03), ease: "linear" },
+      { t: 0, ...side },
+      { t: tOn - 60, ...zoom(side, 1.03), ease: "linear" },
+      { t: tOn + 420, ...phone, ease: "whip" },
+      { t: timeOf(s, pWeather) - 200, ...phone, ease: "linear" },
+      { t: timeOf(s, pWeather) + 320, ...phoneTop, ease: "inOut" },
+      { t: timeOf(s, pHome) - 260, ...phoneTop, ease: "linear" },
+      { t: dur, ...tools, ease: "inOut" },
     ];
-    s.fadeOut = 260;
+    s.fadeOut = 200;
     shots.push(s);
   }
 
-  // The agent's terminal and the iPhone: read the prompt as it's typed, follow the tool calls, then
-  // look at the phone when the agent touches it.
-  // ---- 6. "create a route ... confirm from screen mirroring"
+  // ---- AI: the prompt typed in the terminal, the tool calls, Find My on the phone; then the folders
   if (has("agent-route")) {
-    shots.push(card("ai"));
+    shots.push(card("ai", { dur: 1000 }));
     const tk = take("agent-route");
     const m = (k) => tk.mark(k).f;
-    const s = footage("agent-route", { from: 0, fadeIn: 260, pointer: false });
-    const dur = pace(s, [[m("input") + 4, 1.15], [m("sent") + 6, 1.2], [m("tap-line") - 4, 1], [m("found") + 20, 1.1], [m("answer") - 2, 1]],
-      [[m("input"), "a1"], [m("sent") + 6, "a2"], [m("tap-line") - 4, "a3"], [m("answer") - 2, "a4"]], lastFrame(tk, m("answer") + 50));
+    const s = footage("agent-route", { from: m("input") - 4, fadeIn: 200, pointer: false });
+    const dur = pace(s, [[m("input") - 4, 2.2], [m("sent"), 3], [m("tap-line") - 2, 1.3], [m("found") + 10, 1.5]], m("found") + 64, "ai-cap");
     const termR = tk.mark("term").rect, inputR = tk.mark("input").rect, ph = tk.mark("phone").rect;
     const typing = fit({ x: termR.x, y: inputR.y - 150, w: termR.w, h: inputR.h + 190 }, { pad: 16 });
     const log = fit(lower(termR, 470), { pad: 14 });
     const phoneTop = fit({ x: ph.x, y: ph.y + 40, w: ph.w, h: ph.h * 0.56 }, { pad: 24 });
-    const both = fit({ x: termR.x, y: termR.y, w: ph.x + ph.w - termR.x, h: termR.h }, { pad: 10 });
     const t = (k, d = 0) => timeOf(s, m(k)) + d;
     s.cam = [
-      { t: 0, ...both },
-      { t: t("input", -40), ...both, ease: "linear" },
-      { t: t("input", 520), ...typing, ease: "inOut" },
-      { t: t("typed"), ...zoom(typing, 1.03), ease: "linear" },
-      { t: t("sent", 420), ...log, ease: "whip" },
+      { t: 0, ...zoom(typing, 0.96) },
+      { t: t("typed"), ...typing, ease: "out" },
+      { t: t("sent", 300), ...log, ease: "whip" },
       { t: t("tap-line", -40), ...zoom(log, 1.03), ease: "linear" },
-      { t: t("tap-line", 420), ...phoneTop, ease: "whip" },
-      { t: t("found", 1200), ...zoom(phoneTop, 1.05), ease: "linear" },
-      { t: t("answer", -30), ...zoom(phoneTop, 1.05), ease: "linear" },
-      { t: t("answer", 420), ...log, ease: "whip" },
-      { t: dur, ...zoom(log, 1.03), ease: "linear" },
+      { t: t("tap-line", 360), ...phoneTop, ease: "whip" },
+      { t: dur, ...zoom(phoneTop, 1.06), ease: "linear" },
     ];
-    s.poster = t("found", 900);
+    s.poster = t("found", 300);
+    s.fadeOut = 160;
     shots.push(s);
   }
-
-  // ---- 7. "now organize my home screen into folders" (the drags after the first at 3x)
   if (has("agent-folders")) {
     const tk = take("agent-folders");
     const m = (k) => tk.mark(k).f;
-    const s = footage("agent-folders", { from: 0, pointer: false });
-    const dur = pace(s, [[m("input") + 4, 1.15], [m("home-line") - 4, 1], [m("jiggle") + 6, 1.25], [m("fast"), 3], [m("slow"), 1], [m("answer") - 2, 1]],
-      [[m("input"), "f1"], [m("jiggle") - 20, "f2"], [m("tidy") - 10, "f3"]], lastFrame(tk, m("answer") + 60));
-    const inputR = tk.mark("input").rect, ph = tk.mark("phone").rect;
-    const term = take("agent-route").mark("term").rect;
-    const typing = fit({ x: term.x, y: inputR.y - 150, w: term.w, h: inputR.h + 190 }, { pad: 16 });
-    const log = fit(lower(term, 470), { pad: 14 });
+    const s = footage("agent-folders", { from: m("home-line") - 2, fadeIn: 160, pointer: false });
+    const dur = pace(s, [[m("home-line") - 2, 1.8], [m("jiggle") + 4, 2.2], [m("fast"), 8], [m("slow"), 2]], m("tidy") + 24, "ai-cap2");
+    const ph = tk.mark("phone").rect;
     const phone = fit({ x: ph.x, y: ph.y, w: ph.w, h: ph.h }, { pad: 16 });
     const grid = fit({ x: ph.x, y: ph.y + 20, w: ph.w, h: ph.h * 0.72 }, { pad: 18 });
-    const both = fit({ x: term.x, y: term.y, w: ph.x + ph.w - term.x, h: term.h }, { pad: 10 });
     const t = (k, d = 0) => timeOf(s, m(k)) + d;
     s.cam = [
-      { t: 0, ...zoom(typing, 0.97) },
-      { t: t("input", 300), ...typing, ease: "out" },
-      { t: t("home-line", -60), ...zoom(typing, 1.03), ease: "linear" },
-      { t: t("home-line", 380), ...phone, ease: "whip" },
-      { t: t("jiggle", -200), ...phone, ease: "linear" },
+      { t: 0, ...phone },
+      { t: t("jiggle", -100), ...phone, ease: "linear" },
       { t: t("jiggle", 250), ...grid, ease: "inOut" },
       { t: t("slow"), ...zoom(grid, 1.04), ease: "linear" },
-      { t: t("tidy", 500), ...phone, ease: "inOut" },
-      { t: t("answer", -30), ...phone, ease: "linear" },
-      { t: t("answer", 420), ...both, ease: "inOut" },
-      { t: dur, ...zoom(both, 1.02), ease: "linear" },
+      { t: dur, ...phone, ease: "inOut" },
     ];
-    s.fadeOut = 380;
+    s.fadeOut = 220;
     shots.push(s);
   }
 
-  // ---- 8. Maps and colours: the map menu (satellite, then the light vector map), then colour themes
+  // ---- Maps and colours: the map menu (satellite, light), then a run through the colour themes
   if (has("themes")) {
-    shots.push(card("yours"));
+    shots.push(card("yours", { dur: 850 }));
     const tk = take("themes");
     const p = tk.presses;
     const [pMenu, pSat, pVector, pLight, pDark, pSettings] = p;
     const themeClicks = p.slice(7);
     const lastTheme = themeClicks[themeClicks.length - 1];
-    const s = footage("themes", { from: Math.max(0, pMenu - 12), fadeIn: 260 });
-    const dur = pace(s, [[pSat + 15, 1.6], [pLight - 6, 1], [pLight + 16, 1.8], [themeClicks[0] - 8, 1.25], [lastTheme + 6, 1]],
-      [[pMenu - 8, "c1"]], lastFrame(tk, lastTheme + 40));
+    const s = footage("themes", { from: Math.max(0, pMenu - 6), fadeIn: 200 });
+    const dur = pace(s, [[pMenu - 6, 2], [pSat + 10, 2.6], [themeClicks[0] - 8, 2.2]], lastTheme + 16, "yours-cap");
     const menu = fit(bbox([pMenu, pSat, pVector, pLight, pDark].map((f) => tk.frames[f])), { pad: 150 });
     const grid = fit(bbox(themeClicks.map((f) => tk.frames[f])), { pad: 150 });
     s.cam = [
-      { t: 0, ...zoom(menu, 1.1) },
-      { t: timeOf(s, pSat), ...menu, ease: "out" },
-      { t: timeOf(s, pSat) + 200, ...menu, ease: "linear" },
-      { t: timeOf(s, pSat) + 700, ...zoom(menu, 0.75), ease: "inOut" },
-      { t: timeOf(s, pDark) + 100, ...zoom(menu, 0.75), ease: "linear" },
-      { t: timeOf(s, pSettings) - 120, ...shift(zoom(grid, 0.8), 0, -40), ease: "whip" },
-      { t: timeOf(s, themeClicks[0]) - 60, ...grid, ease: "inOut" },
-      { t: timeOf(s, lastTheme), ...zoom(grid, 1.05), ease: "linear" },
-      { t: Math.min(dur - 100, timeOf(s, lastTheme) + 800), ...FULL, ease: "inOut" },
+      { t: 0, ...zoom(menu, 1.06) },
+      { t: timeOf(s, pSat) + 200, ...zoom(menu, 0.75), ease: "inOut" },
+      { t: timeOf(s, pSettings) - 100, ...shift(zoom(grid, 0.8), 0, -40), ease: "whip" },
+      { t: timeOf(s, themeClicks[0]), ...grid, ease: "inOut" },
+      { t: dur, ...zoom(grid, 1.05), ease: "linear" },
     ];
-    s.fadeOut = 420;
+    s.fadeOut = 300;
     shots.push(s);
   }
 

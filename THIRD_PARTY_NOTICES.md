@@ -61,7 +61,7 @@ The showcase website bundles these components into the pages it serves. The vers
 | [Lenis](https://github.com/darkroomengineering/lenis) | Smooth scrolling | MIT, © darkroom.engineering |
 | [MapLibre GL JS](https://maplibre.org/) | The demo map | BSD-3-Clause, © MapLibre contributors, © Mapbox |
 | [React Bits](https://reactbits.dev/) SplitText (`website/src/components/reactbits`) | Headline text effect | MIT + Commons Clause, © David Haz. See `website/src/components/reactbits/LICENSE.md` |
-| Sound effects from [Pixabay](https://pixabay.com/sound-effects/) (clicks, keys, whooshes, chimes) | Sound in the website's tour video | [Pixabay Content License](https://pixabay.com/service/license-summary/) |
+| "Laserpack" by Kevin MacLeod ft. DarkNES ([incompetech.com](https://incompetech.com)) | Music in the website's tour video | [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | Voiceover made with [ElevenLabs](https://elevenlabs.io) (`website/scripts/showreel/vo`) | Narration in the website's tour video | ElevenLabs terms of use |
 | [IBM Plex Sans](https://github.com/IBM/plex) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) fonts, via Fontsource | Typography | SIL Open Font License 1.1 |
 

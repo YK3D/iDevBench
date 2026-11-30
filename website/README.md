@@ -85,22 +85,21 @@ CLIP=1 ONLY=agent-route NAME=agent OUT_W=1280 node website/scripts/showreel/edit
 
 ### Words and sound
 
-The title cards and the subtitles under the footage come from `scripts/showreel/script.json`, which also
-holds the two voiceovers: `plain` reads what is on screen, `told` reads it and briefly says what is
-happening. `vo/` holds both as recorded lines (ElevenLabs, voice "Matilda", model Eleven v4); a scene lasts
-as long as its longer line, so all versions share one picture. `edit.cjs` also writes `plan.json`: when
-each sound effect plays (the clicks, keys, taps and other moments the recorder noted) and when each line
-starts. `mix.py` turns it into three soundtracks and full videos:
+The title cards and the line under each piece of footage come from `scripts/showreel/script.json`, which
+also holds the voiceover: one short line per title card. `vo/` holds them as recorded lines (ElevenLabs,
+voice "Eric", model Eleven v4). `edit.cjs` also writes `plan.json` (when each line starts), and `mix.py`
+lays the voice over a music track, dips the music under it and puts the sound into the video files:
 
 ```bash
 KEEP_MASTER=/tmp/master.mp4 PLAN=/tmp/plan.json node website/scripts/showreel/edit.cjs
-python3 website/scripts/showreel/mix.py /tmp/plan.json /tmp/master.mp4 /tmp/showreel-sound
+python3 website/scripts/showreel/mix.py /tmp/plan.json /tmp/master.mp4 MUSIC.mp3 website/public/media
+python3 website/scripts/showreel/mix.py /tmp/plan.json /tmp/master.mp4 MUSIC.mp3 /tmp/showreel.mp4
 ```
 
-`showreel-effects` (effects only), `showreel-voice` (plain voiceover) and `showreel-told` (described):
-each as an `.mp4` to share and an `.m4a` that the site plays alongside its silent video when a visitor
-picks a sound under it. The effects are the HyperFrames media-use skill's bundled set (Pixabay licence);
-`SFX_DIR` points elsewhere.
+The first adds the sound to the site's `showreel.webm` and `showreel.mp4` (the picture is copied, not
+encoded again); the second makes one video to share. The site plays the tour muted and unmutes the same
+video when a visitor asks for sound, so picture and sound can't drift apart. The music is credited in
+`THIRD_PARTY_NOTICES.md`.
 
 ## Hosting
 

@@ -51,7 +51,6 @@
 }
 .hero-window { will-change: transform; backface-visibility: hidden; }
 .sound-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 12px; font-size: 12px; color: var(--muted); }
-.sound-pick span { margin-right: 6px; }
 .sound-pick button { padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2);
   font: inherit; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
 .sound-pick button:hover { color: var(--text); border-color: var(--line-3, var(--muted)); }

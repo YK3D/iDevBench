@@ -7,42 +7,18 @@ import { go } from "../components/Header.jsx";
 import { gsap, prefersReducedMotion } from "../lib/motion.js";
 import { formatSize, useReleases } from "../lib/releases.js";
 
-// The tour plays silently; these play its soundtracks alongside it (public/media/showreel-*.m4a).
-const SOUNDS = [["", "Off"], ["effects", "Effects"], ["voice", "Voice"], ["told", "Voice + description"]];
-
-// One soundtrack, kept in step with the silent video: it follows play, pause and the loop back to
-// the start, and the tour starts again from the top when a soundtrack is picked.
-function useSoundtrack(root, sound) {
-  const audio = useRef(null);
-  useEffect(() => {
-    const v = root.current && root.current.querySelector(".hero-window video");
-    if (!v || !sound) return undefined;
-    const a = audio.current || (audio.current = new Audio());
-    a.src = `/media/showreel-${sound}.m4a`;
-    const sync = () => { if (Math.abs(a.currentTime - v.currentTime) > 0.25) a.currentTime = v.currentTime; };
-    const play = () => { sync(); a.play().catch(() => {}); };
-    const pause = () => a.pause();
-    v.currentTime = 0;
-    a.currentTime = 0;
-    v.play().catch(() => {});
-    if (!v.paused) play();
-    v.addEventListener("play", play);
-    v.addEventListener("pause", pause);
-    v.addEventListener("timeupdate", sync);
-    return () => {
-      a.pause();
-      v.removeEventListener("play", play);
-      v.removeEventListener("pause", pause);
-      v.removeEventListener("timeupdate", sync);
-    };
-  }, [root, sound]);
-}
-
 export default function Hero() {
   const releases = useReleases();
   const root = useRef(null);
-  const [sound, setSound] = useState("");
-  useSoundtrack(root, sound);
+  const [sound, setSound] = useState(false);
+  // the tour's voice and music are in the video itself: the button unmutes it and starts it again
+  const toggleSound = () => {
+    const v = root.current && root.current.querySelector(".hero-window video");
+    if (!v) return;
+    v.muted = sound;
+    if (!sound) { v.currentTime = 0; v.play().catch(() => {}); }
+    setSound(!sound);
+  };
   const s = releases.status === "ok" ? releases.standalone : null;
 
   useEffect(() => {
@@ -107,14 +83,11 @@ export default function Hero() {
               name="showreel"
               startDelay={900}
               preload="metadata"
-              label="A tour of the app, with subtitles: a search for the Eiffel Tower and a jump there; a car route planned across London and played at real speeds; driving with the joystick; the iPhone's screen mirrored and tapped from the PC; Claude, connected to the app, driving the iPhone to Heathrow, checking it in Find My and sorting the home screen into folders (the phone screen is a stand-in drawn for the recording); map styles and colour themes"
+              label="A one-minute tour of the app: a jump to the Eiffel Tower; a car route across London played at real speeds; the joystick; the iPhone's screen mirrored and tapped from the PC; Claude driving the iPhone to Heathrow, checking it in Find My and sorting the home screen into folders (the phone screen is a stand-in drawn for the recording); map styles and colour themes"
             />
           </AppWindow>
-          <div className="sound-pick mono" role="group" aria-label="Sound for the tour">
-            <span>Sound</span>
-            {SOUNDS.map(([id, label]) => (
-              <button key={label} type="button" aria-pressed={sound === id} onClick={() => setSound(id)}>{label}</button>
-            ))}
+          <div className="sound-pick mono">
+            <button type="button" aria-pressed={sound} onClick={toggleSound}>{sound ? "Sound on" : "Play with sound"}</button>
           </div>
         </div>
       </div>
