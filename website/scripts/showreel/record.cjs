@@ -14,8 +14,8 @@
 // Output (RAW, default <tmp>/showreel-raw): one folder per take, with f00000.jpg… and take.json
 // (viewport, scale, and per frame the pointer and anything a take chose to note down).
 // ONLY=route,playback films just those takes. Each take carries on from the one before (the playback
-// drives the route built in the first, the teleport starts from where it ended), so film them all for
-// the footage the edit uses.
+// drives the route built in the first, the teleport starts from where it ended), so the others still
+// run, unfilmed (faster: no screenshots), and the takes already in RAW stay as they are.
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -37,6 +37,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // up Regent Street the other way
 const LONDON = { a: [51.5079, -0.128], b: [51.5101, -0.134], c: [51.5154, -0.1418], view: [51.51165, -0.1349] };
 const EIFFEL = [48.85837, 2.29448];
+// Hammersmith to Heathrow: town streets, then the A4 and the M4
+const WEST = { a: [51.4925, -0.2235], b: [51.4710, -0.4520] };
 
 // ---------------------------------------------------------------- the app's server
 async function startServer() {
@@ -134,7 +136,7 @@ class Recorder {
   }
 
   async record(name, body, { probe = null } = {}) {
-    if (!want(name)) return;
+    if (!want(name)) { await body(); return; } // not filmed: this.take stays null, so frames aren't captured
     const dir = path.join(RAW, name);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
@@ -404,6 +406,59 @@ const DEVICE_PROBE = () => {
     await page.evaluate(() => $("btn-stop").click());
     await rec.skip(800);
 
+    // 2b. Road-aware driving: the Hammersmith to Heathrow trip at up to 110 km/h, built at that one speed
+    //     (off camera), then built again following each road's typical speed, so the line's colours split
+    //     into the fast motorway and the slower streets
+    await page.evaluate(([a, b]) => {
+      $("default-speed").value = "110"; $("default-speed").dispatchEvent(new Event("change"));
+      $("road-aware").checked = false;
+      state.waypoints = [];
+      renderWaypoints();
+      addWaypoint(a[0], a[1]);
+      addWaypoint(b[0], b[1]);
+      $("btn-build").click();
+    }, [WEST.a, WEST.b]);
+    await rec.until(() => !state.building && !!state.built, null, { capture: false, max: 120000 });
+    await page.evaluate(() => {
+      $("sec-route-settings").open = false; $("experimental").open = false;
+      $("sidebar").scrollTop = 0;
+      $("sidebar").scrollTop = $("experimental").getBoundingClientRect().top - $("sidebar").getBoundingClientRect().top - 150;
+    });
+    await rec.skip(1500);
+    await rec.record("road-aware", async () => {
+      await rec.hold(300);
+      await rec.mark("section", "#experimental");
+      await rec.click(await center(page, "#experimental > summary"), { min: 320 });
+      await rec.hold(450);
+      await rec.mark("toggle", "#experimental");
+      await rec.click(await center(page, "#road-aware"), { min: 280 });
+      await rec.hold(320);
+      // down to Build route, under the checkpoints
+      const b = await rect(page, "#btn-build");
+      const from = await page.evaluate(() => $("sidebar").scrollTop);
+      const to = from + b.y - 440;
+      for (let i = 1; i <= 9; i++) {
+        const f = i / 9, e = 1 - (1 - f) ** 3;
+        await page.evaluate((y) => { $("sidebar").scrollTop = y; }, from + (to - from) * e);
+        await rec.frame();
+      }
+      await rec.hold(150);
+      await rec.mark("build", "#btn-build");
+      await rec.click(await center(page, "#btn-build"), { min: 300 });
+      await rec.mark("build-start", "#build-row");
+      await rec.until(() => !state.building && !!state.built, null, { max: 120000 });
+      await rec.mark("built", "#build-row");
+      await rec.hold(400);
+      await rec.moveTo({ x: VIEW.width - 150, y: 150 }, { min: 500, max: 700 });
+      await rec.mark("legend", "#speed-legend");
+      await rec.hold(1800);
+    });
+    await page.evaluate(() => {
+      $("road-aware").checked = false; $("road-aware").dispatchEvent(new Event("change"));
+      $("default-speed").value = "40"; $("default-speed").dispatchEvent(new Event("change"));
+    });
+    await rec.skip(600);
+
     // 3. Teleport: search for the Eiffel Tower, pick it, jump there
     await rec.record("teleport", async () => {
       await rec.hold(150);
@@ -509,7 +564,26 @@ const DEVICE_PROBE = () => {
       await rec.until(() => mirror.status.state === "on");
       await page.evaluate(() => { __demo.install(); __demo.screenOn(); });
       await rec.mark("phone", "#mirror-canvas");
-      await rec.hold(700);
+      await rec.hold(600);
+      // a drag across the picture is a swipe: to the home screen's second page, where Weather is
+      const ph = await rect(page, "#mirror-canvas");
+      const k = ph.w / 390;
+      const sx = ph.x + ph.w * 0.8, sy = ph.y + ph.h * 0.42, ex = ph.x + ph.w * 0.16;
+      await rec.moveTo({ x: sx, y: sy }, { min: 420 });
+      await rec.frame();
+      await rec.down();
+      await rec.mark("swipe", "#mirror-canvas");
+      for (let i = 1; i <= 10; i++) {
+        const f = i / 10, e = f < 0.5 ? 2 * f * f : 1 - (-2 * f + 2) ** 2 / 2;
+        rec.pointer.x = sx + (ex - sx) * e;
+        await page.mouse.move(rec.pointer.x, rec.pointer.y);
+        await page.evaluate((dx) => __demo.pan(dx), (rec.pointer.x - sx) / k);
+        await rec.frame();
+      }
+      await rec.up();
+      await page.evaluate(() => __demo.setPage(1));
+      await rec.mark("page2", "#mirror-canvas");
+      await rec.hold(500);
       // a click on the picture is a tap on the iPhone (the Simulator ignores it; the stand-in opens the app)
       await rec.click(await page.evaluate(() => __demo.iconRect("weather")), { min: 420 });
       await page.evaluate(() => __demo.openApp("weather"));
@@ -523,25 +597,50 @@ const DEVICE_PROBE = () => {
       await rec.hold(500);
     });
 
-    // 7. An AI agent (Claude Code, connected to the app's MCP server) drives the iPhone from the
-    //    terminal: a route to the airport from where the iPhone is, played, and checked in Find My on
-    //    the mirrored screen. Every tool call is a real call to the app; "screenshot" isn't (the
-    //    Simulator has no picture to send), so its line describes the stand-in screen.
+    // 7. An AI agent (Claude Code, connected to the app's MCP server) is asked to drive the iPhone to the
+    //    airport and check it in Find My. In the Location section first: the trip it starts shows in the
+    //    app's player and on the map. Then (a cut) in Mirroring, it opens Find My on the phone's screen.
+    //    Every tool call is a real call to the app; "screenshot" isn't (the Simulator has no picture to
+    //    send), so its line describes the stand-in screen.
     const AT = (p) => `x: ${(p.x / 390).toFixed(2)}, y: ${(p.y / 844).toFixed(2)}`;
     const km = (m) => `${(m / 1000).toFixed(1)} km`;
     const mins = (s) => `${Math.round(s / 60)} min`;
+    const tapAt = async (p, hit) => {
+      await rec.tool("tap", { x: +(p.x / 390).toFixed(2), y: +(p.y / 844).toFixed(2) }, AT(p), "ok");
+      await rec.phoneMove(p);
+      await rec.frame();
+      await rec.phonePress(true);
+      if (hit) await page.evaluate((h) => __demo.hit(h, true), hit);
+      await rec.frame();
+      await rec.phonePress(false);
+      if (hit) await page.evaluate((h) => __demo.hit(h, false), hit);
+    };
+    await page.evaluate((c) => {
+      __demo.setPage(0, true);
+      setMode("location");
+      document.querySelector('.tabs button[data-tab="teleport"]').click();
+      $("sidebar").scrollTop = 0;
+      if (typeof trailLine !== "undefined" && trailLine) trailLine.setLatLngs([]); // the joystick's drive around Paris
+      map.setView(c, 16, { animate: false });
+      // shorter than the window, so the app's player (once the trip is in it) shows under it
+      __demo.term.el.style.height = "600px";
+    }, LONDON.a);
+    // played faster than real time, so the iPhone visibly moves on the map
+    await rec.settle(mcp("playback_options", { multiplier: 25 }), { capture: false });
+    await rec.skip(900);
+    let route;
     await rec.record("agent-route", async () => {
       await page.evaluate(() => __demo.term.open());
       await rec.hold(450);
       await rec.mark("term", "#demo-term");
       await rec.mark("input", ".dt-input");
-      await rec.typePrompt("create a route from my current location to the airport, play it and confirm from screen mirroring");
+      await rec.typePrompt("Drive my iPhone to Heathrow, then check it in Find My");
       await rec.mark("typed", ".dt-input");
       await rec.hold(260);
       await page.evaluate(() => { __demo.term.submit(); __demo.term.think("Thinking"); });
       await rec.mark("sent", ".dt-log");
       await rec.hold(700);
-      await page.evaluate(() => __demo.term.say("I'll check where the iPhone is, find the airport, then start the drive."));
+      await page.evaluate(() => __demo.term.say("I'll find Heathrow, start the drive from where the iPhone is, then check Find My on its screen."));
       await rec.hold(300);
       const st = await rec.tool("get_status", {}, "", (s) => {
         const p = s.player && s.player.position;
@@ -553,37 +652,41 @@ const DEVICE_PROBE = () => {
       await rec.hold(260);
       const here = st.player.position, to = place.results[0];
       await page.evaluate(() => __demo.term.think("Routing"));
-      const route = await rec.tool("drive_route",
+      route = await rec.tool("drive_route",
         { waypoints: [{ lat: here.lat, lon: here.lon, name: "Current location" }, { lat: to.lat, lon: to.lon, name: "Heathrow Airport" }],
           legs: [{ mode: "car", cruise_kmh: 50 }], name: "To Heathrow" },
         "car, current location → Heathrow, 50 km/h",
         (r) => `${km(r.summary.distance_m)} · about ${mins(r.summary.duration_s)} · playing`);
       await rec.mark("routed", ".dt-log");
-      await rec.hold(300);
+      await rec.mark("player", "#player");
+      await rec.hold(3200);
+      await rec.mark("watched");
+    }, { probe: DEVICE_PROBE });
+
+    await page.evaluate(() => { setMode("screen"); __demo.map.invalidateSize(false); __demo.track(); });
+    await rec.until(() => __demo.mapLoaded(), null, { max: 30000, capture: false }); // the Find My map, ready before it opens
+    await rec.skip(300);
+    await rec.record("agent-findmy", async () => {
+      await rec.hold(200);
+      await rec.mark("term", "#demo-term");
       await page.evaluate(() => __demo.term.think("Checking the screen"));
       await rec.tool("mirroring_status", {}, "", (m) => `${m.state} · ${m.width}×${m.height}`);
       await rec.hold(220);
       await rec.tool("screenshot", null, "", "Home Screen");
       await rec.hold(260);
       const findMy = await page.evaluate(() => __demo.at("findmy"));
-      await rec.until(() => __demo.mapLoaded(), null, { max: 30000 }); // the Find My map, ready before it opens
       await rec.mark("tap-line", ".dt-log");
       await page.evaluate(() => { __demo.cursor(300, 640); __demo.cursorShow(true); });
       rec.phone = { x: 300, y: 640 };
-      await rec.tool("tap", { x: +(findMy.x / 390).toFixed(2), y: +(findMy.y / 844).toFixed(2) }, AT(findMy), "ok");
       await rec.mark("phone", "#mirror-canvas");
-      await rec.phoneMove(findMy);
-      await rec.frame();
-      await rec.phonePress(true);
-      await rec.frame();
-      await rec.phonePress(false);
+      await tapAt(findMy);
       await rec.mark("tapped");
       await page.evaluate(() => __demo.openApp("findmy"));
       await rec.hold(200);
       await rec.phoneMove({ x: 330, y: 470 }, { min: 500 });
       await page.evaluate(() => __demo.cursorShow(false));
       await rec.tool("wait", { ms: 1500 }, "ms: 1500", "waited 1500 ms");
-      await rec.tool("screenshot", null, "", "Find My: the iPhone is on the move near Trafalgar Square");
+      await rec.tool("screenshot", null, "", "Find My: the iPhone is on the move through Westminster");
       await rec.mark("found");
       await rec.hold(1700);
       await page.evaluate(() => __demo.term.think(null));
@@ -593,11 +696,54 @@ const DEVICE_PROBE = () => {
       await rec.hold(1500);
     });
 
+    // 7b. Troubleshooting: why the battery drains. The agent opens Settings › Battery on the phone and
+    //     reads the usage by app (the stand-in screen's figures are made up for the recording).
+    await rec.record("agent-battery", async () => {
+      await rec.hold(250);
+      await rec.mark("input", ".dt-input");
+      await rec.typePrompt("Why is my battery draining so fast?");
+      await rec.hold(220);
+      await page.evaluate(() => { __demo.term.submit(); __demo.term.think("Thinking"); });
+      await rec.mark("sent", ".dt-log");
+      await rec.hold(550);
+      await page.evaluate(() => __demo.term.say("I'll look at the Battery page in Settings."));
+      await rec.hold(250);
+      await rec.tool("gesture", { name: "home" }, 'name: "home"', "ok");
+      rec.phone = { x: 195, y: 832 };
+      await page.evaluate(() => { __demo.cursor(195, 832); __demo.cursorShow(true); });
+      await rec.mark("phone", "#mirror-canvas");
+      await rec.phonePress(true);
+      await page.evaluate(() => __demo.closeApp());
+      await rec.phoneMove({ x: 195, y: 610 }, { min: 300, max: 300 });
+      await rec.phonePress(false);
+      await rec.hold(300);
+      await tapAt(await page.evaluate(() => __demo.at("settings")));
+      await page.evaluate(() => __demo.openApp("settings"));
+      await rec.mark("settings");
+      await rec.hold(550);
+      await rec.tool("screenshot", null, "", "Settings");
+      await rec.hold(200);
+      await tapAt(await page.evaluate(() => __demo.rowAt('[data-row="battery"]')), '[data-row="battery"]');
+      await page.evaluate(() => __demo.push());
+      await rec.mark("battery");
+      await rec.hold(650);
+      await rec.tool("screenshot", null, "", "Battery: News 38%, Background Activity");
+      const news = await page.evaluate(() => __demo.rowAt('[data-app="news"]'));
+      await rec.phoneMove({ x: news.x + 70, y: news.y }, { min: 420 });
+      await page.evaluate(() => __demo.found("news"));
+      await rec.mark("found", "#mirror-canvas");
+      await rec.hold(700);
+      await page.evaluate(() => __demo.cursorShow(false));
+      await page.evaluate(() => { __demo.term.think(null); __demo.term.say("News used 38% of your battery in the last 24 hours, mostly in the background. Want me to turn off its Background App Refresh?"); });
+      await rec.mark("answer", ".dt-log");
+      await rec.hold(1600);
+    });
+
     // 8. The same agent tidies the home screen into folders: back to the Home Screen, touch and hold,
     //    then each app dragged onto another (a new folder) or onto its folder.
     const FOLDERS = [
       ["facetime", "mail", "Social"], ["contacts", "mail"],
-      ["findmy", "maps", "Travel"], ["weather", "maps"], ["wallet", "maps"], ["translate", "maps"],
+      ["findmy", "maps", "Travel"], ["compass", "maps"], ["wallet", "maps"], ["translate", "maps"],
       ["music", "photos", "Media"], ["podcasts", "photos"], ["books", "photos"], ["news", "photos"], ["tv", "photos"],
       ["calendar", "notes", "Productivity"], ["clock", "notes"], ["files", "notes"], ["reminders", "notes"], ["calculator", "notes"],
       ["stocks", "notes"], ["voicememos", "notes"],
@@ -605,7 +751,7 @@ const DEVICE_PROBE = () => {
     await rec.record("agent-folders", async () => {
       await rec.hold(250);
       await rec.mark("input", ".dt-input");
-      await rec.typePrompt("now organize my home screen into folders");
+      await rec.typePrompt("Now sort my home screen into folders");
       await rec.hold(220);
       await page.evaluate(() => { __demo.term.submit(); __demo.term.think("Thinking"); });
       await rec.hold(600);
@@ -671,9 +817,24 @@ const DEVICE_PROBE = () => {
       await rec.tool("screenshot", null, "", "Home Screen: Social, Media, Travel and Productivity, then Settings and Health");
       await rec.mark("tidy", "#mirror-canvas");
       await rec.hold(500);
-      await page.evaluate(() => { __demo.term.think(null); __demo.term.say("Done. 24 apps are now in four folders (Social, Travel, Media and Productivity), with Settings and Health left on the first page."); });
+      await page.evaluate(() => { __demo.term.think(null); __demo.term.say("Done. 22 apps are now in four folders (Social, Travel, Media and Productivity), with Settings and Health left on the first page."); });
       await rec.mark("answer", ".dt-log");
       await rec.hold(1800);
+    });
+
+    // 9. More things to ask: prompts typed one after another (not sent)
+    await rec.record("agent-more", async () => {
+      await rec.hold(200);
+      await rec.mark("input", ".dt-input");
+      const prompts = ["Test my app as if I'm in Tokyo", "Turn on Dark Mode", "Take a walk around Central Park"];
+      for (let i = 0; i < prompts.length; i++) {
+        await rec.mark(`prompt-${i}`, ".dt-input");
+        await rec.typePrompt(prompts[i]);
+        await rec.hold(500);
+        if (i < prompts.length - 1) { await page.evaluate(() => __demo.term.clear()); await rec.frame(); }
+      }
+      await rec.mark("done");
+      await rec.hold(300);
     });
   } finally {
     console.log(errors.length ? `page errors: ${JSON.stringify(errors)}` : "no page errors");

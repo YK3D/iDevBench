@@ -2,11 +2,12 @@
 
     python3 website/scripts/showreel/mix.py PLAN MASTER MUSIC OUT
 
-PLAN is the plan.json edit.cjs writes (when each voiceover line starts); MASTER the silent master
-video (edit.cjs with KEEP_MASTER=file); MUSIC the music track. The music starts where its intro
-has built up, dips under the voice and fades out with the name. OUT ending in .mp4 makes one shareable
-video; a directory makes the site's showreel.webm and showreel.mp4 there (the silent ones edit.cjs
-wrote, with this sound added). Needs ffmpeg and numpy.
+PLAN is the plan.json edit.cjs writes (when each voiceover line starts; the subtitles are timed to
+the same moments, so lines are placed exactly there); MASTER the silent master video (edit.cjs with
+KEEP_MASTER=file); MUSIC the music track. The music starts where its intro has built up, dips under the
+voice and fades out over the name. OUT ending in .mp4 makes one shareable video; a directory adds the
+sound to the site's showreel-*.webm and .mp4 there (the silent ones edit.cjs wrote). Needs ffmpeg and
+numpy.
 """
 from __future__ import annotations
 
@@ -28,9 +29,9 @@ def load(path: Path) -> np.ndarray:
 
 
 def trimmed(clip: np.ndarray, floor: float = 0.004) -> np.ndarray:
-    """A voiceover line without the silence at either end (a few ms kept)."""
+    """A voiceover line without the silence after it. The start stays: its word timings count from it."""
     loud = np.flatnonzero(np.abs(clip) > floor)
-    return clip if not len(loud) else clip[max(0, loud[0] - 480): loud[-1] + 2400]
+    return clip if not len(loud) else clip[: loud[-1] + 2400]
 
 
 def rms(x: np.ndarray, win: int) -> np.ndarray:
@@ -43,17 +44,15 @@ def main() -> None:
     plan = json.loads(plan_path.read_text())
     n = int(plan["total"] / 1000 * SR)
 
-    # ---- voiceover: each line at its title card, never over the line before
+    # ---- voiceover: each line where the edit put it (edit.cjs makes sure they don't overlap)
     voice = np.zeros(n, np.float32)
-    end = 0
     for line in plan["vo"]:
         clip = trimmed(load(HERE / "vo" / f"{line['key']}.mp3"))
         clip *= 0.5 / max(1e-6, np.percentile(np.abs(clip), 99.5))  # even level from line to line
-        i = max(int(line["t"] / 1000 * SR), end + int(0.15 * SR))
+        i = int(line["t"] / 1000 * SR)
         k = min(len(clip), n - i)
         if k > 0:
             voice[i:i + k] += clip[:k]
-        end = i + len(clip)
 
     # ---- music: from where its intro has built up, looped if short, faded in and out
     music = load(music_path)
@@ -64,8 +63,9 @@ def main() -> None:
         music = np.tile(music, n // len(music) + 1)
     music = music[:n] * (0.1 / max(1e-6, np.sqrt(np.mean(music[:n] ** 2))))
     music[: SR // 3] *= np.linspace(0, 1, SR // 3)
-    fade = int(2.5 * SR)
-    music[-fade:] *= np.linspace(1, 0, fade) ** 1.5
+    # out over the last 4 s (the name), down to silence a little before the end
+    fade, tail = int(4 * SR), int(0.25 * SR)
+    music[-fade:] *= 0.5 + 0.5 * np.cos(np.pi * np.clip(np.arange(fade) / (fade - tail), 0, 1))
 
     # dip the music while the voice speaks: a 0.4 s moving average of 20 ms blocks, so it eases down
     # just before each line and back up just after it
@@ -74,11 +74,20 @@ def main() -> None:
     env = np.convolve(speaking, np.ones(20) / 20, mode="same")
     env = np.interp(np.arange(n), np.arange(len(env)) * blk + blk / 2, env)
     mix = voice + music * (1 - 0.62 * np.clip(env * 2, 0, 1))
-    mix = np.tanh(mix * 1.05) / np.tanh(1.05)
+
+    # to -16 LUFS with one fixed gain (a loudness filter that adjusts as it goes would lift the fade-out
+    # back up), then a soft limit just under -1.5 dBFS
+    measured = subprocess.run(["ffmpeg", "-hide_banner", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-",
+                               "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+                              input=mix.astype(np.float32).tobytes(), capture_output=True, check=True).stderr.decode()
+    lufs = float(json.loads(measured[measured.rindex("{"):])["input_i"])
+    mix *= 10 ** ((-16 - lufs) / 20)
+    ceil = 10 ** (-1.6 / 20)
+    mix = np.tanh(mix / ceil) * ceil
 
     wav = out.with_suffix(".wav") if out.suffix == ".mp4" else out / "showreel-sound.wav"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-",
-                    "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", str(SR), "-ac", "2", str(wav)],
+                    "-ar", str(SR), "-ac", "2", str(wav)],
                    input=mix.astype(np.float32).tobytes(), check=True)
     ff = lambda *args: subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True)  # noqa: E731
     if out.suffix == ".mp4":
@@ -88,9 +97,10 @@ def main() -> None:
         print(f"{out}: {out.stat().st_size / 1e6:.1f} MB")
     else:
         # the site's videos already hold the picture: add the sound without encoding it again
-        for name, codec in (("showreel.webm", ["-c:a", "libopus", "-b:a", "96k"]), ("showreel.mp4", ["-c:a", "aac", "-b:a", "112k", "-movflags", "+faststart"])):
-            src = out / name
-            tmp = src.with_name("with-sound-" + name)
+        videos = sorted(out.glob("showreel-*.webm")) + sorted(out.glob("showreel-*.mp4"))
+        for src in videos:
+            codec = ["-c:a", "libopus", "-b:a", "112k"] if src.suffix == ".webm" else ["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
+            tmp = src.with_name("with-sound-" + src.name)
             ff("-i", str(src), "-i", str(wav), "-map", "0:v", "-map", "1:a", "-shortest", "-c:v", "copy", *codec, str(tmp))
             tmp.replace(src)
             print(f"{src}: {src.stat().st_size / 1e6:.1f} MB")

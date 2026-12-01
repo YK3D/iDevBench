@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import SplitText from "../components/reactbits/SplitText.jsx";
 import AppWindow from "../components/AppWindow.jsx";
-import Clip from "../components/Clip.jsx";
+import Showreel from "../components/Showreel.jsx";
 import Icon from "../components/Icon.jsx";
 import { go } from "../components/Header.jsx";
 import { gsap, prefersReducedMotion } from "../lib/motion.js";
@@ -10,15 +10,6 @@ import { formatSize, useReleases } from "../lib/releases.js";
 export default function Hero() {
   const releases = useReleases();
   const root = useRef(null);
-  const [sound, setSound] = useState(false);
-  // the tour's voice and music are in the video itself: the button unmutes it and starts it again
-  const toggleSound = () => {
-    const v = root.current && root.current.querySelector(".hero-window video");
-    if (!v) return;
-    v.muted = sound;
-    if (!sound) { v.currentTime = 0; v.play().catch(() => {}); }
-    setSound(!sound);
-  };
   const s = releases.status === "ok" ? releases.standalone : null;
 
   useEffect(() => {
@@ -79,16 +70,11 @@ export default function Hero() {
         </div>
         <div className="hero-visual">
           <AppWindow className="hero-window">
-            <Clip
-              name="showreel"
+            <Showreel
               startDelay={900}
-              preload="metadata"
-              label="A one-minute tour of the app: a jump to the Eiffel Tower; a car route across London played at real speeds; the joystick; the iPhone's screen mirrored and tapped from the PC; Claude driving the iPhone to Heathrow, checking it in Find My and sorting the home screen into folders (the phone screen is a stand-in drawn for the recording); map styles and colour themes"
+              label="A tour of the app with a voiceover and music: a jump to the Eiffel Tower; a car route across London played at real speeds; road-aware driving on a trip to Heathrow; the iPhone's screen mirrored and swiped from the PC; then AI: Claude, connected through the app's MCP server, drives the iPhone to Heathrow and checks it in Find My, finds what drains the battery in Settings and sorts the home screen into folders (the phone screen is a stand-in drawn for the recording)"
             />
           </AppWindow>
-          <div className="sound-pick mono">
-            <button type="button" aria-pressed={sound} onClick={toggleSound}>{sound ? "Sound on" : "Play with sound"}</button>
-          </div>
         </div>
       </div>
     </section>

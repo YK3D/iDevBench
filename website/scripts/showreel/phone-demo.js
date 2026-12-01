@@ -44,6 +44,10 @@
     voicememos: ['<path stroke="#ff453a" d="M4 10.5v3M7.5 8v8M11 5v14M14.5 8.5v7M18 10v4M21 11.2v1.6"/>', "#3a3a3e", "#111113"],
     settings: ['<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="6.6"/><path stroke-width="2.4" d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4 7 7M17 17l1.6 1.6M5.4 18.6 7 17M17 7l1.6-1.6"/>', "#a8a8ae", "#636369"],
     health: ['<path fill="#ff375f" stroke="none" d="M12 20.3 4.8 13.4A4.6 4.6 0 0 1 12 7.4a4.6 4.6 0 0 1 7.2 6z"/>', "#ffffff", "#f4f4f6"],
+    compass: ['<circle cx="12" cy="12" r="9"/><path fill="#ff453a" stroke="none" d="M12 4.6 14.2 12H9.8z"/><path fill="#fff" stroke="none" d="M12 19.4 9.8 12h4.4z"/>', "#3a3a3e", "#111113"],
+    home: ['<path fill="#fff" stroke="none" d="M12 3.6 2.8 11.4h2.7V20h5v-5.2h3V20h5v-8.6h2.7z"/>', "#ffb340", "#ff8a00"],
+    shortcuts: ['<rect x="3.5" y="3.5" width="11" height="11" rx="3" fill="#fff" stroke="none" opacity=".95"/><rect x="9.5" y="9.5" width="11" height="11" rx="3" fill="#fff" stroke="none" opacity=".6"/>', "#7b6cff", "#e2509b"],
+    fitness: ['<circle cx="12" cy="12" r="8.6" stroke="#fa114f" stroke-width="2.6"/><circle cx="12" cy="12" r="5.7" stroke="#a6ff00" stroke-width="2.6"/><circle cx="12" cy="12" r="2.9" stroke="#00f0ff" stroke-width="2.4"/>', "#1c1c1e", "#000000"],
   };
   const special = {
     photos: () => {
@@ -58,9 +62,12 @@
     contacts: "Contacts", maps: "Maps", findmy: "Find My", weather: "Weather", wallet: "Wallet", translate: "Translate",
     photos: "Photos", music: "Music", podcasts: "Podcasts", books: "Books", news: "News", tv: "TV", notes: "Notes",
     calendar: "Calendar", reminders: "Reminders", files: "Files", clock: "Clock", calculator: "Calculator", stocks: "Stocks",
-    voicememos: "Voice Memos", settings: "Settings", health: "Health" };
-  const GRID = ["mail", "calendar", "photos", "maps", "notes", "weather", "music", "clock", "facetime", "findmy", "files", "podcasts",
+    voicememos: "Voice Memos", settings: "Settings", health: "Health", compass: "Compass", home: "Home", shortcuts: "Shortcuts",
+    fitness: "Fitness" };
+  const GRID = ["mail", "calendar", "photos", "maps", "notes", "compass", "music", "clock", "facetime", "findmy", "files", "podcasts",
     "settings", "books", "wallet", "reminders", "calculator", "news", "contacts", "translate", "health", "stocks", "tv", "voicememos"];
+  // the second page of the home screen, where the person's own swipe finds Weather
+  const PAGE2 = ["weather", "home", "shortcuts", "fitness"];
   const DOCK = ["phone", "safari", "messages", "camera"];
 
   function tileHTML(app) {
@@ -96,6 +103,8 @@
   .dp-island { position: absolute; left: 50%; top: 11px; width: 124px; height: 36px; margin-left: -62px; border-radius: 20px; background: #000; z-index: 600; }
   .dp-sicons { display: flex; align-items: center; gap: 6px; }
   .dp-sicons svg { height: 12px; fill: currentColor; }
+  #dp-grid { position: absolute; inset: 0; transition: transform .42s cubic-bezier(.25,.8,.25,1); }
+  #dp-grid.panning { transition: none; }
   .dp-icon { position: absolute; left: 0; top: 0; width: ${ICON}px; margin: -${ICON / 2}px 0 0 -${ICON / 2}px;
     transition: transform .42s cubic-bezier(.32,.72,0,1), opacity .25s; will-change: transform; }
   .dp-icon.dragging { transition: none; z-index: 4; }
@@ -130,6 +139,46 @@
     transform-origin: var(--ox) var(--oy); transform: scale(.16); z-index: 3;
     transition: transform .46s cubic-bezier(.2,.85,.2,1), opacity .2s, border-radius .46s cubic-bezier(.2,.85,.2,1); }
   .dp-appview.open { opacity: 1; transform: none; border-radius: 0; }
+  /* Settings, with its Battery page, for the agent's troubleshooting take */
+  #dp-settings { background: #f2f2f7; color: #000; }
+  .ds-pane { position: absolute; inset: 0; background: #f2f2f7; transition: transform .42s cubic-bezier(.2,.85,.2,1); }
+  .ds-pane.bat { transform: translateX(100%); }
+  #dp-settings.pushed .ds-pane.root { transform: translateX(-30%); }
+  #dp-settings.pushed .ds-pane.bat { transform: none; box-shadow: -8px 0 24px rgba(0,0,0,.08); }
+  .ds-title { padding: 96px 20px 0; font-size: 34px; font-weight: 700; letter-spacing: -.02em; }
+  .ds-search { margin: 12px 16px 0; height: 36px; border-radius: 10px; background: #e3e3e8; color: #8a8a8e; display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 17px; }
+  .ds-group { margin: 22px 16px 0; background: #fff; border-radius: 12px; overflow: hidden; }
+  .ds-row { height: 44px; display: flex; align-items: center; gap: 14px; padding-left: 14px; font-size: 17px; letter-spacing: -.01em; position: relative; transition: background .25s; }
+  .ds-row + .ds-row::before { content: ""; position: absolute; left: 57px; right: 0; top: 0; height: 1px; background: #e5e5ea; }
+  .ds-row.hit { background: #d8d8dd; transition: none; }
+  .ds-ic { width: 29px; height: 29px; border-radius: 7px; display: grid; place-items: center; flex: none; }
+  .ds-ic svg { width: 19px; height: 19px; }
+  .ds-val { margin-left: auto; color: #8a8a8e; }
+  .ds-chev { width: 8px; height: 13px; margin: 0 16px 0 auto; flex: none; }
+  .ds-val + .ds-chev { margin-left: 8px; }
+  .ds-tog { margin-left: auto; margin-right: 16px; width: 51px; height: 31px; border-radius: 16px; background: #e9e9ea; position: relative; flex: none; }
+  .ds-tog.on { background: #34c759; }
+  .ds-tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; box-shadow: 0 2px 4px rgba(0,0,0,.2); }
+  .ds-tog.on::after { left: 22px; }
+  .ds-nav { position: absolute; top: 54px; left: 0; right: 0; height: 44px; display: grid; place-items: center; font-size: 17px; font-weight: 600; }
+  .ds-back { position: absolute; left: 8px; top: 0; height: 44px; display: flex; align-items: center; gap: 3px; color: #007aff; font-weight: 400; }
+  .ds-back svg { width: 12px; height: 20px; }
+  .ds-cap { margin: 22px 32px 7px; font-size: 13px; color: #6d6d72; text-transform: uppercase; letter-spacing: .01em; }
+  .ds-chart { margin: 0 16px; background: #fff; border-radius: 12px; padding: 12px 14px 10px; }
+  .ds-chart small { display: block; font-size: 12px; font-weight: 600; color: #6d6d72; margin-bottom: 8px; }
+  .ds-bars { height: 84px; display: flex; align-items: flex-end; gap: 3px; border-bottom: 1px solid #e5e5ea; }
+  .ds-bars i { flex: 1; border-radius: 2px 2px 0 0; background: #34c759; }
+  .ds-bars i.low { background: #ff3b30; }
+  .ds-hours { display: flex; justify-content: space-between; font-size: 11px; color: #8a8a8e; padding-top: 4px; }
+  .ds-app { height: 52px; display: flex; align-items: center; gap: 12px; padding-left: 14px; position: relative; transition: background .3s; }
+  .ds-app + .ds-app::before { content: ""; position: absolute; left: 58px; right: 0; top: 0; height: 1px; background: #e5e5ea; }
+  .ds-app .dp-tile { width: 32px; height: 32px; border-radius: 8px; box-shadow: none; }
+  .ds-app .dp-tile svg { width: 19px; height: 19px; }
+  .ds-app b { display: block; font-size: 16px; font-weight: 500; letter-spacing: -.01em; }
+  .ds-app span { font-size: 13px; color: #8a8a8e; }
+  .ds-app em { margin-left: auto; margin-right: 16px; font-style: normal; font-size: 17px; color: #8a8a8e; }
+  .ds-app.found { background: #fff4cc; }
+  .ds-app.found em { color: #111; font-weight: 600; }
   /* a weather app, for the person's own taps in the mirroring take */
   #dp-weather { background: linear-gradient(180deg, #2f6fcf 0%, #5d9be6 55%, #8fbdee 100%); color: #fff; }
   .dw-top { text-align: center; padding-top: 92px; }
@@ -236,6 +285,47 @@
     <svg viewBox="0 0 27 12"><rect x=".5" y=".5" width="22" height="11" rx="3.2" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="17" height="8" rx="2"/><rect x="24" y="4" width="2" height="4" rx="1" opacity=".45"/></svg>
   </span></div>`;
 
+  // ---- Settings: the main list, and its Battery page with the usage by app
+  const CHEV = '<svg class="ds-chev" viewBox="0 0 8 13"><path d="m1.5 1.5 5 5-5 5" fill="none" stroke="#c4c4c7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const SI = {
+    airplane: ["#ff9500", '<path fill="#fff" d="M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0v5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z"/>'],
+    wifi: ["#007aff", '<path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" d="M3 9.5a13 13 0 0 1 18 0M6.2 13a8.5 8.5 0 0 1 11.6 0M9.4 16.4a4 4 0 0 1 5.2 0"/><circle cx="12" cy="19.5" r="1.4" fill="#fff"/>'],
+    bluetooth: ["#007aff", '<path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m7 7.5 10 9-5 4.5V3l5 4.5-10 9"/>'],
+    mobile: ["#34c759", '<path fill="#fff" d="M4 15h3v5H4zm5-4h3v9H9zm5-4h3v13h-3zm5-4h2v17h-2z"/>'],
+    battery: ["#34c759", '<rect x="2.5" y="7" width="17" height="10" rx="2.5" fill="none" stroke="#fff" stroke-width="2"/><rect x="5" y="9.5" width="9" height="5" rx="1" fill="#fff"/><path fill="#fff" d="M21 10.5h1.5v3H21z"/>'],
+    general: ["#8e8e93", '<circle cx="12" cy="12" r="3" fill="none" stroke="#fff" stroke-width="2"/><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="2" stroke-dasharray="3 2.5"/>'],
+    access: ["#007aff", '<circle cx="12" cy="5" r="2" fill="#fff"/><path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" d="M5 9l7 1.5L19 9M12 10.5V15l-3 5M12 15l3 5"/>'],
+    display: ["#007aff", '<circle cx="12" cy="12" r="4" fill="#fff"/><path stroke="#fff" stroke-width="2" stroke-linecap="round" d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>'],
+    notif: ["#ff3b30", '<path fill="#fff" d="M12 21a2.2 2.2 0 0 0 2.2-2h-4.4a2.2 2.2 0 0 0 2.2 2zm6.5-5.5V11a6.5 6.5 0 0 0-5-6.3V4a1.5 1.5 0 0 0-3 0v.7a6.5 6.5 0 0 0-5 6.3v4.5L4 17.5V18h16v-.5z"/>'],
+    sounds: ["#ff2d55", '<path fill="#fff" d="M3 9.5h4l5-4.5v14l-5-4.5H3z"/><path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>'],
+    focus: ["#5856d6", '<path fill="#fff" d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>'],
+    screentime: ["#5856d6", '<path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6.5 3h11M6.5 21h11M7.5 3c0 5 9 5 9 9s-9 4-9 9M16.5 3c0 5-9 5-9 9s9 4 9 9"/>'],
+  };
+  const sRow = (id, label, end = CHEV) => `<div class="ds-row" data-row="${id}"><div class="ds-ic" style="background:${SI[id][0]}"><svg viewBox="0 0 24 24">${SI[id][1]}</svg></div>${label}${end}</div>`;
+  const val = (v) => `<span class="ds-val">${v}</span>${CHEV}`;
+  // the battery level over the last 24 hours: steady, then a steep fall while one app keeps working in the background
+  const LEVELS = [100, 98, 96, 95, 93, 92, 90, 89, 87, 86, 84, 82, 78, 72, 66, 60, 54, 48, 43, 38, 33, 29, 26, 23];
+  const USAGE = [["news", "News", "Background Activity", 38], ["maps", "Maps", "On Screen", 14], ["safari", "Safari", "On Screen", 11],
+    ["messages", "Messages", "On Screen", 8], ["photos", "Photos", "Background Activity", 6]];
+  const settingsHTML = () => `
+    <div class="ds-pane root">
+      <div class="ds-title">Settings</div>
+      <div class="ds-search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#8a8a8e" stroke-width="2.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.5-4.5"/></svg>Search</div>
+      <div class="ds-group">${sRow("airplane", "Airplane Mode", '<span class="ds-tog"></span>')}${sRow("wifi", "Wi-Fi", val("Home"))}${sRow("bluetooth", "Bluetooth", val("On"))}${sRow("mobile", "Mobile Service", CHEV)}</div>
+      <div class="ds-group">${sRow("battery", "Battery", CHEV)}${sRow("general", "General", CHEV)}${sRow("access", "Accessibility", CHEV)}${sRow("display", "Display &amp; Brightness", CHEV)}</div>
+      <div class="ds-group">${sRow("notif", "Notifications", CHEV)}${sRow("sounds", "Sounds &amp; Haptics", CHEV)}${sRow("focus", "Focus", CHEV)}${sRow("screentime", "Screen Time", CHEV)}</div>
+    </div>
+    <div class="ds-pane bat">
+      <div class="ds-nav">Battery<span class="ds-back"><svg viewBox="0 0 12 20"><path d="M10 2 2 10l8 8" fill="none" stroke="#007aff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Settings</span></div>
+      <div style="height:98px"></div>
+      <div class="ds-group" style="margin-top:12px"><div class="ds-row">Battery Percentage<span class="ds-tog on"></span></div><div class="ds-row">Low Power Mode<span class="ds-tog"></span></div></div>
+      <div class="ds-cap">Last 24 Hours</div>
+      <div class="ds-chart"><small>Battery Level</small><div class="ds-bars">${LEVELS.map((l) => `<i class="${l <= 25 ? "low" : ""}" style="height:${l}%"></i>`).join("")}</div>
+        <div class="ds-hours"><span>12 PM</span><span>6 PM</span><span>12 AM</span><span>6 AM</span><span>Now</span></div></div>
+      <div class="ds-cap">Battery Usage by App</div>
+      <div class="ds-group" style="margin-top:0">${USAGE.map(([id, n, how, pc]) => `<div class="ds-app" data-app="${id}">${tileHTML(id)}<div><b>${n}</b><span>${how}</span></div><em>${pc}%</em></div>`).join("")}</div>
+    </div>`;
+
   // ------------------------------------------------------------------ build
   const D = { items: [], el: {}, k: 1, map: null, glReady: () => true, follow: null, apps: {} };
   window.__demo = D;
@@ -260,6 +350,7 @@
           <div class="dw-hours">${["Now 12", "13 13", "14 14", "15 14", "16 13", "17 11"].map((h, i) => { const [a, b] = h.split(" "); return `<div><span>${a}</span>${WSVG(i < 3)}<span>${b}°</span></div>`; }).join("")}</div></div>
         <div class="dw-card dw-days">${[["Today", 8, 14], ["Tue", 7, 13], ["Wed", 9, 15], ["Thu", 6, 11], ["Fri", 8, 12]].map(([d, l, h], i) => `<div><span>${d}</span>${WSVG(i % 2 === 0)}<i style="margin-left:${(l - 6) * 8}px;margin-right:${(16 - h) * 8}px"></i></div>`).join("")}</div>
       </div>
+      <div id="dp-settings" class="dp-appview">${status(true)}${settingsHTML()}</div>
       <div id="dp-app" class="dp-appview" style="--ox:151px;--oy:297px">
         <div class="dp-me"><div class="halo"></div><div class="pin"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg></div></div>
         ${status(true)}
@@ -283,10 +374,15 @@
       return el;
     };
     D.items = GRID.map((app, i) => ({ id: app, apps: [app], name: NAMES[app], el: make(app, i, false) }));
+    D.items2 = PAGE2.map((app, j) => {
+      const el = make(app, j, false);
+      el.style.transform = `translate(${slot(j).x + PW}px, ${slot(j).y}px)`;
+      return { id: app, el };
+    });
     DOCK.forEach((app, i) => { const el = make(app, i, true); el.style.transform = `translate(${COLS[i]}px, ${785}px)`; });
     D.layout(true);
     D.el = { root, inner: root.querySelector("#dp-in"), home: root.querySelector("#dp-home"), app: root.querySelector("#dp-app"), weather: root.querySelector("#dp-weather"),
-      cursor: root.querySelector("#dp-cursor"), homebar: root.querySelector(".dp-homebar") };
+      settings: root.querySelector("#dp-settings"), grid, cursor: root.querySelector("#dp-cursor"), homebar: root.querySelector(".dp-homebar") };
     // the canvas at the phone's real size, so the app lays the picture out as it would a real one
     const c = document.getElementById("mirror-canvas");
     c.width = 1170; c.height = 2532;
@@ -315,7 +411,30 @@
       if (instant) { void it.el.offsetWidth; it.el.style.transition = ""; }
     });
   };
-  D.at = (id) => { const i = D.items.findIndex((x) => x.id === id); return i < 0 ? null : slot(i); };
+  // an icon's centre in phone points, on whichever page it is (page 2's from its own left edge)
+  D.at = (id) => {
+    const i = D.items.findIndex((x) => x.id === id);
+    if (i >= 0) return slot(i);
+    const j = D.items2.findIndex((x) => x.id === id);
+    return j < 0 ? null : slot(j);
+  };
+  // the home screen's pages: dragged along with a finger (`pan`, in points), then settling on one
+  D.page = 0;
+  D.pan = (dx) => { D.el.grid.classList.add("panning"); D.el.grid.style.transform = `translateX(${-D.page * PW + dx}px)`; };
+  D.setPage = (n, instant = false) => {
+    D.page = n;
+    D.el.grid.classList.toggle("panning", instant);
+    D.el.grid.style.transform = `translateX(${-n * PW}px)`;
+    if (instant) { void D.el.grid.offsetWidth; D.el.grid.classList.remove("panning"); }
+  };
+  // a Settings row's or a Battery-usage row's centre in phone points
+  D.rowAt = (sel) => {
+    const r = D.el.settings.querySelector(sel).getBoundingClientRect(), o = D.el.inner.getBoundingClientRect();
+    return { x: (r.x + r.width / 2 - o.x) / D.k, y: (r.y + r.height / 2 - o.y) / D.k };
+  };
+  D.hit = (sel, on) => D.el.settings.querySelector(sel).classList.toggle("hit", on);
+  D.push = () => D.el.settings.classList.add("pushed");
+  D.found = (id) => D.el.settings.querySelector(`.ds-app[data-app="${id}"]`).classList.add("found");
 
   // ---- the Find My map: a light vector map that keeps the iPhone's spoofed position in the middle
   // prepareMap: a first, off-screen copy made before the recorder stops the page's clock, so the style
@@ -348,7 +467,7 @@
 
   // Find My (`findmy`) or the weather app opens out of its icon; closing shrinks it back
   D.openApp = (id) => {
-    const p = D.at(id), el = id === "weather" ? D.el.weather : D.el.app;
+    const p = D.at(id), el = { weather: D.el.weather, settings: D.el.settings }[id] || D.el.app;
     el.style.setProperty("--ox", `${p.x}px`);
     el.style.setProperty("--oy", `${p.y}px`);
     el.classList.add("open");
@@ -356,13 +475,14 @@
     D.el.homebar.classList.toggle("dark", id !== "weather");
   };
   D.closeApp = () => {
-    for (const el of [D.el.app, D.el.weather]) el.classList.remove("open");
+    for (const el of [D.el.app, D.el.weather, D.el.settings]) el.classList.remove("open");
+    D.el.settings.classList.remove("pushed");
     D.el.home.classList.remove("behind");
     D.el.homebar.classList.remove("dark");
   };
   // the page position of an app icon's centre, for the person's own pointer
   D.iconRect = (id) => {
-    const it = D.items.find((x) => x.id === id);
+    const it = D.items.find((x) => x.id === id) || D.items2.find((x) => x.id === id);
     const r = it.el.querySelector(".dp-tile").getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   };
@@ -435,6 +555,7 @@
     T.el.querySelector(".dt-input").classList.remove("typing");
     T.add("user", text);
   };
+  T.clear = () => { T.txt.textContent = ""; T.el.querySelector(".dt-input").classList.remove("typing"); };
   T.add = (kind, html) => {
     const d = document.createElement("div");
     d.className = `dt-line dt-${kind}`;
