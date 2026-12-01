@@ -1,5 +1,6 @@
-// Cuts the raw footage from record.cjs into the website's showreel: website/public/media/showreel.webm,
-// showreel.mp4 and showreel-poster.webp (1600x1000, 30 fps, no sound: the site plays it muted).
+// Cuts the raw footage from record.cjs into the website's showreel: website/public/media/showreel-1200p,
+// -900p and -600p.mp4 (30 fps) and showreel-poster.webp. mix.py then adds the sound. Only H.264: VP9
+// smooths away the fine noise that keeps the title cards' dark gradient from banding.
 //
 //   node website/scripts/showreel/edit.cjs           (needs Playwright and ffmpeg with libvpx-vp9, libx264, libwebp)
 //
@@ -11,8 +12,8 @@
 //
 // FROM=12 TO=20 renders only that part; SHEET=1 writes a contact sheet of every 10th frame instead
 // of the videos (for checking an edit quickly); ONLY=route,playback leaves the other takes out. The frames are rendered at 1920x1200 into a nearly
-// lossless master; the site gets 1600x1000 encodes (KEEP_MASTER=file keeps the master, MASTER=file
-// encodes an existing one again without rendering).
+// lossless master; the site gets three sizes of it (KEEP_MASTER=file keeps the master, MASTER=file
+// encodes an existing one again without rendering; OUT_W=1600 makes one size, NAME.webm/.mp4, instead).
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -110,17 +111,32 @@ function footage(name, o) {
   s.dur = o.dur != null ? o.dur : timeOf(s, to);
   return s;
 }
-// title card: lines of words; a word in [brackets] is in the accent colour
-function card(text, { dur = 1500, gap = 120, outMs = 320, start = 60 } = {}) {
-  let at = start;
-  const lines = text.split("\n").map((line) => line.split(" ").map((w) => {
-    const word = { text: w.replace(/[[\]]/g, ""), accent: /^\[.*\]$/.test(w) || /^\[/.test(w), at };
+// The words (script.json) and the voiceover's word timings (vo/<key>.json, seconds into vo/<key>.mp3).
+const SCRIPT = require("./script.json");
+const VO_DIR = path.join(__dirname, "vo");
+const VO = {};
+for (const f of fs.existsSync(VO_DIR) ? fs.readdirSync(VO_DIR) : []) {
+  if (f.endsWith(".json")) VO[f.slice(0, -5)] = JSON.parse(fs.readFileSync(path.join(VO_DIR, f), "utf8"));
+}
+// how long a line takes to say (to the end of its last word), in ms
+const spoken = (key) => (VO[key] ? VO[key].words[VO[key].words.length - 1].t1 * 1000 : 0);
+const CARD_VO_AT = 120, LOGO_VO_AT = 600;
+
+// title card (`key` in script.json): lines of words; words in [brackets] are in the accent colour. It
+// stays up while its title is said, and a little longer.
+function card(key, { dur = 1100, gap = 120, outMs = 320, start = 60 } = {}) {
+  dur = Math.max(dur, CARD_VO_AT + spoken(key) + 380);
+  let at = start, inside = false;
+  const lines = SCRIPT[key].screen.split("\n").map((line) => line.split(" ").map((w) => {
+    if (w.startsWith("[")) inside = true;
+    const word = { text: w.replace(/[[\]]/g, ""), accent: inside, at };
+    if (w.endsWith("]")) inside = false;
     at += gap;
     return word;
   }));
-  return { kind: "card", dur, outMs, lines, id: text };
+  return { kind: "card", key, dur, outMs, lines, id: key };
 }
-const logo = (dur, tagline) => ({ kind: "logo", dur, tagline });
+const logo = (key) => ({ kind: "logo", key, dur: Math.max(3300, LOGO_VO_AT + spoken(key) + 1300), tagline: SCRIPT[key].screen });
 
 // source frame for a time in a footage shot; `ramp` is [[ms, speed], ...] (piecewise constant)
 function srcFrame(s, t) {
@@ -186,9 +202,22 @@ function pointerAt(tk, sf) {
   }
   return { x: x / w, y: y / w, r, rings };
 }
-function frameSpec(s, t, url) {
-  if (s.kind === "card") return { glow: 0.16, vignette: 0.4, layers: [], card: { id: s.id, t, dur: s.dur, outMs: s.outMs, lines: s.lines } };
-  if (s.kind === "logo") return { glow: 0.2, vignette: 0.4, layers: [], logo: { t, dur: s.dur, tagline: s.tagline, wordWidth: s.wordWidth } };
+// The subtitle at a moment (ms from the start): its page of words and the word being said.
+function captionAt(pages, T) {
+  const p = pages.find((x) => T >= x.t0 && T < x.t1);
+  if (!p) return null;
+  let now = p.words.length;
+  for (let i = 0; i < p.words.length; i++) {
+    const next = p.words[i + 1];
+    if (T < p.words[i].t0) { now = i - 1; break; }
+    if (next ? T < next.t0 : T < p.words[i].t1 + 200) { now = i; break; }
+  }
+  const a = Math.min(E.out(clamp((T - p.t0) / 200, 0, 1)), 1 - E.in(clamp((T - (p.t1 - 180)) / 180, 0, 1)));
+  return { id: p.id, words: p.words.map((w) => w.w), now, a };
+}
+function frameSpec(s, t, T, pages) {
+  if (s.kind === "card") return { vignette: 0, layers: [], card: { id: s.id, t, dur: s.dur, outMs: s.outMs, lines: s.lines } };
+  if (s.kind === "logo") return { vignette: 0, layers: [], logo: { t, dur: s.dur, tagline: s.tagline, wordWidth: s.wordWidth } };
   const tk = s.take;
   const fi = clamp(Math.round(srcFrame(s, t)), 0, tk.frames.length - 1);
   const shutterMs = (1000 / FPS) * s.shutter;
@@ -207,8 +236,8 @@ function frameSpec(s, t, url) {
   const fout = s.fadeOut ? 1 - E.in(clamp((t - (s.dur - s.fadeOut)) / s.fadeOut, 0, 1)) : 1;
   const vis = Math.min(fin, fout);
   return {
-    glow: 0.12,
-    vignette: clamp((c0.z - 1) / 2, 0, 1) * 0.22,
+    caption: captionAt(pages, T),
+    vignette: clamp((c0.z - 1) / 2, 0, 1) * 0.22 * vis,
     layers: [{
       url: `/raw/${tk.name}/f${String(fi).padStart(5, "0")}.jpg`,
       samples, ptMats,
@@ -222,21 +251,96 @@ function frameSpec(s, t, url) {
 
 // ---------------------------------------------------------------- the edit
 function edit() {
-  const shots = require("./shots.cjs")({ take, has, footage, card, logo, fit, bound, timeOf, FULL, VIEW, FPS });
+  const shots = require("./shots.cjs")({ take, has, footage, card, logo, fit, bound, timeOf, FULL, VIEW, FPS, spoken, script: SCRIPT });
   return shots;
 }
 
+// A line's words in pages of about the same length (up to ~50 characters, one row each), preferring to
+// break after a comma or full stop and never right after a small word ("or", "your", ...).
+const SMALL = new Set(["a", "an", "and", "can", "for", "in", "it", "like", "of", "on", "or", "the", "to", "with", "your"]);
+function paginate(words) {
+  const total = words.reduce((n, w) => n + w.w.length + 1, -1);
+  const k = Math.max(1, Math.ceil(total / 46)), target = total / k;
+  const len = (i, j) => words.slice(i, j).reduce((n, w) => n + w.w.length + 1, -1);
+  // best[j][m]: the cheapest way to put the first j words on m pages
+  const best = Array.from({ length: words.length + 1 }, () => Array(k + 1).fill([Infinity, -1]));
+  best[0][0] = [0, -1];
+  for (let j = 1; j <= words.length; j++) {
+    for (let m = 1; m <= k; m++) {
+      for (let i = m - 1; i < j; i++) {
+        const L = len(i, j);
+        if (L > 52 || best[i][m - 1][0] === Infinity) continue;
+        const last = words[j - 1].w;
+        const c = best[i][m - 1][0] + (L - target) ** 2 - (/[.,]$/.test(last) ? 400 : 0) + (j < words.length && SMALL.has(last.toLowerCase()) ? 400 : 0);
+        if (c < best[j][m][0]) best[j][m] = [c, i];
+      }
+    }
+  }
+  const pages = [];
+  for (let j = words.length, m = k; m > 0; m--) { const i = best[j][m][1]; pages.unshift(words.slice(i, j)); j = i; }
+  return pages;
+}
+
+// The voiceover and the subtitles on the edit's clock: each title card's title as the card appears (the
+// name's as it appears), each footage line where its shot puts it (`vo: [{ key, at }]`, ms into the
+// shot). Lines never overlap; a subtitle page shows from just before its first word until just after its
+// last (or the next page), and never over a title card.
+function timeline(shots) {
+  const vo = [], cards = [];
+  let at = 0;
+  for (const s of shots) {
+    if (s.kind === "card" || s.kind === "logo") {
+      cards.push(at);
+      if (VO[s.key]) vo.push({ t: at + (s.kind === "logo" ? LOGO_VO_AT : CARD_VO_AT), key: s.key, title: true });
+    }
+    for (const l of s.vo || []) vo.push({ t: at + l.at, key: l.key });
+    at += s.dur;
+  }
+  vo.sort((a, b) => a.t - b.t);
+  for (let i = 1; i < vo.length; i++) {
+    const end = vo[i - 1].t + spoken(vo[i - 1].key);
+    if (vo[i].t < end + 120) throw new Error(`the "${vo[i].key}" line (${(vo[i].t / 1000).toFixed(2)} s) starts before "${vo[i - 1].key}" ends (${(end / 1000).toFixed(2)} s)`);
+  }
+  const pages = [];
+  for (const v of vo) {
+    if (v.title) continue;
+    const words = VO[v.key].words.map((w) => ({ w: w.w, t0: v.t + w.t0 * 1000, t1: v.t + w.t1 * 1000 }));
+    const split = paginate(words);
+    if (split.flat().length !== words.length || split.some((p) => !p.length)) throw new Error(`could not split the "${v.key}" line into subtitles`);
+    for (const p of split) pages.push({ id: pages.length, words: p, t0: p[0].t0 - 180, t1: p[p.length - 1].t1 + 650 });
+  }
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i], nextCard = cards.find((c) => c > p.t0);
+    if (i + 1 < pages.length) p.t1 = Math.min(p.t1, pages[i + 1].t0);
+    if (nextCard != null) p.t1 = Math.min(p.t1, nextCard);
+  }
+  return { total: at, vo: vo.map(({ t, key }) => ({ t, key })), pages };
+}
+
 // ---------------------------------------------------------------- render
+// The site's sizes of the showreel: [width, VP9 quality (0: no .webm), H.264 quality, file name suffix]
+// (lower quality numbers are better). The smaller sizes are scaled with dithering (zscale) and kept at a
+// higher quality, or the scaled-down title-card noise is smoothed away and the gradient bands again.
+const LADDER = [[1920, 0, 22, "-1200p"], [1440, 0, 21, "-900p"], [960, 0, 20, "-600p"]];
 async function encode(master) {
   const name = process.env.NAME || "showreel";
-  const vf = `scale=${process.env.OUT_W || 1600}:-2:flags=lanczos`;
+  const ladder = process.env.OUT_W ? [[+process.env.OUT_W, +(process.env.VP9_CRF || 40), +(process.env.X264_CRF || 29), ""]] : LADDER;
   const enc = (...args) => execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", master, ...args]);
-  enc("-vf", vf, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", process.env.VP9_CRF || "40", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2", "-an", path.join(OUT, `${name}.webm`));
-  enc("-vf", vf, "-c:v", "libx264", "-preset", "slow", "-crf", process.env.X264_CRF || "29", "-profile:v", "high", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", path.join(OUT, `${name}.mp4`));
+  const outs = [];
+  for (const [w, vp9, x264, suffix] of ladder) {
+    const vf = w === W ? "null" : ladder === LADDER
+      ? `zscale=w=${w}:h=${Math.round((w * H) / W / 2) * 2}:filter=lanczos:dither=error_diffusion,format=yuv420p`
+      : `scale=${w}:-2:flags=lanczos`;
+    if (vp9) {
+      enc("-vf", vf, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(vp9), "-row-mt", "1", "-deadline", "good", "-cpu-used", "2", "-an", path.join(OUT, `${name}${suffix}.webm`));
+      outs.push(`${name}${suffix}.webm`);
+    }
+    enc("-vf", vf, "-c:v", "libx264", "-preset", "slow", "-crf", String(x264), "-profile:v", "high", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", path.join(OUT, `${name}${suffix}.mp4`));
+    outs.push(`${name}${suffix}.mp4`);
+  }
   const posterAt = edit().posterAt || 0;
-  enc("-ss", String(posterAt), "-frames:v", "1", "-vf", vf, "-c:v", "libwebp", "-quality", "82", path.join(OUT, `${name}-poster.webp`));
-  for (const ext of [".webm", ".mp4", "-poster.webp"]) {
-    const f = path.join(OUT, name + ext);
+  enc("-ss", String(posterAt), "-frames:v", "1", "-vf", "scale=1600:-2:flags=lanczos", "-c:v", "libwebp", "-quality", "82", path.join(OUT, `${name}-poster.webp`));
+  for (const f of [...outs, `${name}-poster.webp`].map((x) => path.join(OUT, x))) {
     console.log(`${path.relative(process.cwd(), f)}: ${(fs.statSync(f).size / 1e6).toFixed(2)} MB`);
   }
 }
@@ -244,6 +348,16 @@ async function encode(master) {
 (async () => {
   if (process.env.MASTER) return encode(process.env.MASTER);
   const shots = edit();
+  const plan = timeline(shots);
+  fs.writeFileSync(process.env.PLAN || path.join(RAW, "plan.json"), JSON.stringify(plan, null, 1));
+  if (process.env.PLAN_ONLY) {
+    let at = 0;
+    for (const s of shots) { console.log(`${(at / 1000).toFixed(2).padStart(6)}  ${(s.dur / 1000).toFixed(2).padStart(5)}  ${s.kind} ${s.key || s.take.name}`); at += s.dur; }
+    for (const v of plan.vo) console.log(`  vo ${(v.t / 1000).toFixed(2)}-${((v.t + spoken(v.key)) / 1000).toFixed(2)} ${v.key}`);
+    for (const p of plan.pages) console.log(`  cap ${(p.t0 / 1000).toFixed(2)}-${(p.t1 / 1000).toFixed(2)} ${p.words.map((w) => w.w).join(" ")}`);
+    console.log(`${(plan.total / 1000).toFixed(2)} s, ${plan.vo.length} lines`);
+    return;
+  }
   const starts = [];
   let total = 0;
   for (const s of shots) { starts.push(total); total += s.dur; }
@@ -284,7 +398,7 @@ async function encode(master) {
     const t = (i * 1000) / FPS;
     while (si + 1 < shots.length && t >= starts[si + 1]) si++;
     while (si > 0 && t < starts[si]) si--;
-    await page.evaluate((f) => window.render(f), frameSpec(shots[si], t - starts[si]));
+    await page.evaluate((f) => window.render(f), frameSpec(shots[si], t - starts[si], t, plan.pages));
     const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 95, optimizeForSpeed: true });
     const buf = Buffer.from(data, "base64");
     if (sheet) { const f = path.join(work, `s${String(sheetFrames.length).padStart(4, "0")}.jpg`); fs.writeFileSync(f, buf); sheetFrames.push(f); }

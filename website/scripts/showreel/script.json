@@ -1,0 +1,58 @@
+{
+  "_": "The showreel's words. `screen` is a title card's text (words in [brackets] are in the accent colour). `vo` is what the voiceover says: each title card's key is its title, read over the card; each `-line` key is read over the footage after it and shown word by word as the subtitle. vo/<key>.mp3 is the recording and vo/<key>.json its word timings. The features are examples of what the app can do, so the words sell the idea rather than explain the steps.",
+  "intro": {
+    "screen": "Meet [iDevBench.]\nYour iPhone, on your PC.",
+    "vo": "Meet iDevBench. Your iPhone, on your PC."
+  },
+  "anywhere": {
+    "screen": "Go [anywhere.]",
+    "vo": "Go anywhere."
+  },
+  "anywhere-line": {
+    "vo": "Set your iPhone's GPS location anywhere in the world, in one click."
+  },
+  "roads": {
+    "screen": "Real roads. [Real speeds.]",
+    "vo": "Real roads. Real speeds."
+  },
+  "roads-line": {
+    "vo": "Plan a trip, and your iPhone drives it on real roads."
+  },
+  "aware": {
+    "screen": "Road-aware [driving.]",
+    "vo": "Road-aware driving."
+  },
+  "aware-line": {
+    "vo": "Fast on highways, slower on side streets, and it slows down for every bend."
+  },
+  "screen": {
+    "screen": "Its screen, [on yours.]",
+    "vo": "Its screen, on yours."
+  },
+  "screen-line": {
+    "vo": "See your iPhone live on your PC, and use it with your mouse and keyboard."
+  },
+  "ai": {
+    "screen": "Let [AI] use your iPhone.",
+    "vo": "Let AI use your iPhone."
+  },
+  "ai-mcp": {
+    "vo": "iDevBench has a built-in MCP server, so AI assistants like Claude or Codex can use iDevBench to see your iPhone's screen and use it for you."
+  },
+  "ai-trip": {
+    "vo": "You can send it on a trip, then check it in Find My."
+  },
+  "ai-fix": {
+    "vo": "Track down a problem, like a draining battery."
+  },
+  "ai-tidy": {
+    "vo": "Tidy your home screen."
+  },
+  "ai-more": {
+    "vo": "Just ask. It works with Claude, Codex, Gemini and more."
+  },
+  "logo": {
+    "screen": "<b>Free</b> and open source · Windows · iPhone &amp; iPad",
+    "vo": "iDevBench. Free and open source, for Windows."
+  }
+}
