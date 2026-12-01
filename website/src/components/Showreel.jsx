@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import AppWindow from "./AppWindow.jsx";
 import Icon from "./Icon.jsx";
 import { prefersReducedMotion } from "../lib/motion.js";
 
 // The tour at the top of the page (website/scripts/showreel), with its voiceover and music inside the
 // video file, so sound and picture can't drift apart. It tries to start with sound; browsers usually
 // allow that only once the visitor has interacted with the site, so otherwise it plays muted with a
-// clear "Tap for sound" button. A click on it pauses or plays it. It also pauses while it is off screen
-// or the tab or window isn't in front, and carries on when it is (unless the visitor paused it).
+// clear "Tap for sound" button (turning the sound on starts it again from the beginning). A click on it
+// pauses or plays it. It also pauses while it is off screen or the tab or window isn't in front, and
+// carries on when it is (unless the visitor paused it). The controls sit over the video, or under it on
+// phones, where full screen also turns it sideways where the browser allows.
 const SIZES = ["1200p", "900p", "600p"];
 // the size that suits this screen and connection
 function autoSize() {
@@ -17,7 +20,7 @@ function autoSize() {
   return px >= 900 ? "900p" : "600p";
 }
 
-export default function Showreel({ label, startDelay = 0 }) {
+export default function Showreel({ label, startDelay = 0, className = "" }) {
   const ref = useRef(null);
   const reduce = prefersReducedMotion();
   const [quality, setQuality] = useState("auto");
@@ -81,13 +84,27 @@ export default function Showreel({ label, startDelay = 0 }) {
     hold(false);
     v.play().catch(() => {});
   };
+  const restart = () => {
+    const v = ref.current;
+    v.currentTime = 0;
+    hold(false);
+    v.play().catch(() => {});
+  };
   const toggleSound = () => {
     const v = ref.current;
     if (!v.muted) { v.muted = true; return; }
-    if (!heardRef.current) v.currentTime = 0; // the first time, from the start, to hear it all
     v.muted = false;
+    restart(); // from the start, to hear it all
+  };
+  const fullscreen = async () => {
+    const v = ref.current;
     hold(false);
     v.play().catch(() => {});
+    try {
+      if (v.requestFullscreen) await v.requestFullscreen();
+      else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen(); // iPhone: the system player, which turns with the phone
+      await screen.orientation.lock("landscape"); // Android, in full screen
+    } catch (_) { /* not allowed here: full screen without turning */ }
   };
   useEffect(() => {
     if (!menu) return undefined;
@@ -98,26 +115,33 @@ export default function Showreel({ label, startDelay = 0 }) {
   }, [menu]);
 
   return (
-    <div className="reel">
-      <video
-        ref={ref}
-        className="clip"
-        loop
-        muted
-        playsInline
-        preload="metadata"
-        poster="/media/showreel-poster.webp"
-        aria-label={label}
-        width="1280"
-        height="800"
-        onClick={toggle}
-      />
-      {paused && held && (
-        <button type="button" className="reel-big" onClick={toggle} aria-label="Play the tour"><Icon name="play" /></button>
-      )}
+    <div className={`reel-wrap ${className}`}>
+      <AppWindow>
+        <div className="reel">
+          <video
+            ref={ref}
+            className="clip"
+            loop
+            muted
+            playsInline
+            preload="metadata"
+            poster="/media/showreel-poster.webp"
+            aria-label={label}
+            width="1280"
+            height="800"
+            onClick={toggle}
+          />
+          {paused && held && (
+            <button type="button" className="reel-big" onClick={toggle} aria-label="Play the tour"><Icon name="play" /></button>
+          )}
+        </div>
+      </AppWindow>
       <div className="reel-bar">
         <button type="button" className="reel-btn" onClick={toggle} aria-label={paused ? "Play" : "Pause"}>
           <Icon name={paused ? "play" : "pause"} />
+        </button>
+        <button type="button" className="reel-btn" onClick={restart} aria-label="Play from the start">
+          <Icon name="restart" />
         </button>
         <button type="button" className={`reel-sound${muted ? " off" : ""}`} onClick={toggleSound} aria-pressed={!muted}
           aria-label={muted ? "Turn the sound on" : "Mute"}>
@@ -127,7 +151,7 @@ export default function Showreel({ label, startDelay = 0 }) {
         <div className="reel-q">
           <button type="button" className="mono" onClick={() => setMenu(!menu)} aria-haspopup="true" aria-expanded={menu}
             aria-label={`Video quality: ${quality === "auto" ? `automatic (${size})` : size}`}>
-            {quality === "auto" ? `Auto · ${size}` : size}
+            {quality === "auto" && <span className="reel-auto">Auto · </span>}{size}
           </button>
           {menu && (
             <ul>
@@ -141,6 +165,9 @@ export default function Showreel({ label, startDelay = 0 }) {
             </ul>
           )}
         </div>
+        <button type="button" className="reel-btn" onClick={fullscreen} aria-label="Full screen">
+          <Icon name="fullscreen" />
+        </button>
       </div>
     </div>
   );

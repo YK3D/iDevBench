@@ -125,7 +125,7 @@ const CARD_VO_AT = 120, LOGO_VO_AT = 600;
 // title card (`key` in script.json): lines of words; words in [brackets] are in the accent colour. It
 // stays up while its title is said, and a little longer.
 function card(key, { dur = 1100, gap = 120, outMs = 320, start = 60 } = {}) {
-  dur = Math.max(dur, CARD_VO_AT + spoken(key) + 550);
+  dur = Math.max(dur, CARD_VO_AT + spoken(key) + 380);
   let at = start, inside = false;
   const lines = SCRIPT[key].screen.split("\n").map((line) => line.split(" ").map((w) => {
     if (w.startsWith("[")) inside = true;
@@ -136,7 +136,7 @@ function card(key, { dur = 1100, gap = 120, outMs = 320, start = 60 } = {}) {
   }));
   return { kind: "card", key, dur, outMs, lines, id: key };
 }
-const logo = (key) => ({ kind: "logo", key, dur: Math.max(3300, LOGO_VO_AT + spoken(key) + 900), tagline: SCRIPT[key].screen });
+const logo = (key) => ({ kind: "logo", key, dur: Math.max(3300, LOGO_VO_AT + spoken(key) + 1300), tagline: SCRIPT[key].screen });
 
 // source frame for a time in a footage shot; `ramp` is [[ms, speed], ...] (piecewise constant)
 function srcFrame(s, t) {

@@ -27,6 +27,10 @@
   .tagline { position: absolute; left: 0; right: 0; top: calc(50% + 128px); text-align: center; font-size: 34px;
     font-weight: 450; color: #b9bec6; letter-spacing: 0.01em; }
   .tagline b { color: #34d399; font-weight: 550; }
+  .credit { position: absolute; left: 0; right: 0; top: calc(50% + 196px); text-align: center; font-size: 27px; font-weight: 450;
+    color: #8d949d; letter-spacing: 0.01em; }
+  .credit b { color: #e8eaed; font-weight: 550; }
+  .credit span { color: #34d399; }
   /* subtitles: the voiceover's words under the footage; the word being said lights up */
   #cap .cw { transition: none; color: rgba(243, 244, 246, 0.42); }
   #cap .cw.said { color: #f3f4f6; }
@@ -48,6 +52,7 @@
     <div class="wordmark"><span>iDevBench</span></div>
   </div>
   <div class="tagline"></div>
+  <div class="credit">Made by <b>YK3D</b> · <span>idevbench.vercel.app</span></div>
 </div>
 <script>
 const W = 1920, H = 1200;
@@ -208,6 +213,10 @@ function renderLogo(L) {
   tag.style.opacity = tg.toFixed(3);
   tag.style.filter = `blur(${((1 - tg) * 8).toFixed(2)}px)`;
   tag.style.transform = `translateY(${((1 - tg) * 14).toFixed(1)}px)`;
+  const cr = root.querySelector(".credit"), ck = ease.out(clamp01((t - 1500) / 600));
+  cr.style.opacity = ck.toFixed(3);
+  cr.style.filter = `blur(${((1 - ck) * 8).toFixed(2)}px)`;
+  cr.style.transform = `translateY(${((1 - ck) * 14).toFixed(1)}px)`;
   const out = ease.inOut(clamp01((t - (L.dur - 600)) / 600));
   root.style.opacity = (1 - out).toFixed(3);
   root.style.filter = `blur(${(out * 10).toFixed(2)}px)`;

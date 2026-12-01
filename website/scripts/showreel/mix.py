@@ -61,10 +61,10 @@ def main() -> None:
     music = music[start:]
     if len(music) < n:
         music = np.tile(music, n // len(music) + 1)
-    music = music[:n] * (0.1 / max(1e-6, np.sqrt(np.mean(music[:n] ** 2))))
+    music = music[:n] * (0.085 / max(1e-6, np.sqrt(np.mean(music[:n] ** 2))))
     music[: SR // 3] *= np.linspace(0, 1, SR // 3)
-    # out over the last 4 s (the name), down to silence a little before the end
-    fade, tail = int(4 * SR), int(0.25 * SR)
+    # out over the last 6.5 s (from the last line before the name), silent for the last 0.6 s
+    fade, tail = int(6.5 * SR), int(0.6 * SR)
     music[-fade:] *= 0.5 + 0.5 * np.cos(np.pi * np.clip(np.arange(fade) / (fade - tail), 0, 1))
 
     # dip the music while the voice speaks: a 0.4 s moving average of 20 ms blocks, so it eases down

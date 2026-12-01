@@ -37,14 +37,14 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
   let voEnd = 0;
   // a title card: before it, the line said over the footage must have finished (the last shot holds)
   function addCard(c) {
-    const short = voEnd + 350 - now();
+    const short = voEnd + 250 - now();
     if (short > 0 && shots.length) shots[shots.length - 1].dur += short;
     voEnd = now() + 120 + spoken(c.key);
     shots.push(c);
   }
   // a line said over footage shot `s` (about to be added), `at` ms into it, or as soon as the line before ends
   function say(s, key, at = 200) {
-    const start = Math.max(now() + at, voEnd + 160) - now();
+    const start = Math.max(now() + at, voEnd + 120) - now();
     (s.vo = s.vo || []).push({ key, at: start });
     voEnd = now() + start + spoken(key);
     return start;
@@ -75,7 +75,7 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
     }
     return s.dur;
   }
-  const lineDur = (key, at = 200) => at + spoken(key) + 450;
+  const lineDur = (key, at = 200) => at + spoken(key) + 300;
 
   // ---- what this is
   addCard(card("intro", { dur: 3600, gap: 110 }));
@@ -118,7 +118,8 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
     shots.push(a);
     const builtF = tk.mark("built").f;
     const b = footage("route", { from: pBuild - 10 });
-    const dur = pace(b, [[pBuild - 10, 1.5], [tk.mark("build-start").f + 4, 4], [builtF - 3, 1.3]], builtF + 30);
+    const dur = pace(b, [[pBuild - 10, 1.5], [tk.mark("build-start").f + 4, 4], [builtF - 3, 1.3]], builtF + 30,
+      lineDur("roads-line") - a.dur);
     const build = fit(tk.mark("build").rect, { pad: 64 });
     b.cam = [
       { t: 0, ...zoom(build, 1.05) },
@@ -126,22 +127,6 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
       { t: dur, ...FULL, ease: "whip" },
     ];
     shots.push(b);
-  }
-  if (has("playback")) {
-    const tk = take("playback");
-    const play = tk.presses[0];
-    const s = footage("playback", { from: Math.max(0, play - 6) });
-    const hudF = tk.mark("hud").f;
-    const dur = pace(s, [[play - 6, 1.7]], hudF + 48);
-    const trail = follow(s, tk, play + 10, play + 70, 1.8, { dy: 40 });
-    const hud = fit(tk.mark("hud").rect, { pad: 70, maxZ: 3.2 });
-    s.cam = [
-      ...trail.map((k, i) => (i === 0 ? { ...k, t: 0 } : k)),
-      { t: Math.max(timeOf(s, play + 72), timeOf(s, hudF) - 200), ...hud, ease: "whip" },
-      { t: dur, ...zoom(hud, 1.05), ease: "linear" },
-    ];
-    s.fadeOut = 200;
-    shots.push(s);
   }
 
   // ---- Road-aware driving: the option turned on, the trip built again, the line's new colours
@@ -152,7 +137,7 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
     const [pSection, pToggle, pBuild] = tk.presses;
     const s = footage("road-aware", { from: Math.max(0, pSection - 6), fadeIn: 200 });
     say(s, "aware-line");
-    const dur = pace(s, [[pSection - 6, 1.7], [m("build-start") + 4, 4], [m("built") - 3, 1.2]], m("legend") + 36, lineDur("aware-line"));
+    const dur = pace(s, [[pSection - 6, 1.7], [m("build-start") + 4, 4], [m("built") - 3, 1.2]], m("legend") + 30, 3400);
     const side = fit(union(tk.mark("section").rect, tk.mark("toggle").rect), { pad: 30, maxZ: 2.4 });
     const build = fit(tk.mark("build").rect, { pad: 70, maxZ: 2.6 });
     const mapView = fit({ x: 400, y: 30, w: 870, h: 750 }, { pad: 0 });
@@ -164,6 +149,23 @@ module.exports = ({ take, has, footage, card, logo, fit, bound, timeOf, FULL, FP
       { t: t(m("built"), -120), ...build, ease: "linear" },
       { t: t(m("built"), 380), ...mapView, ease: "whip" },
       { t: dur, ...zoom(mapView, 1.05), ease: "linear" },
+    ];
+    s.fadeOut = 200;
+    shots.push(s);
+  }
+  // the trip driven: the car slows for each bend (the speed in the corner)
+  if (has("playback")) {
+    const tk = take("playback");
+    const play = tk.presses[0];
+    const s = footage("playback", { from: Math.max(0, play - 6), fadeIn: 160 });
+    const hudF = tk.mark("hud").f;
+    const dur = pace(s, [[play - 6, 1.9]], hudF + 44);
+    const trail = follow(s, tk, play + 10, play + 70, 1.8, { dy: 40 });
+    const hud = fit(tk.mark("hud").rect, { pad: 70, maxZ: 3.2 });
+    s.cam = [
+      ...trail.map((k, i) => (i === 0 ? { ...k, t: 0 } : k)),
+      { t: Math.max(timeOf(s, play + 72), timeOf(s, hudF) - 200), ...hud, ease: "whip" },
+      { t: dur, ...zoom(hud, 1.05), ease: "linear" },
     ];
     s.fadeOut = 200;
     shots.push(s);

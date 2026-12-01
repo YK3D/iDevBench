@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import SplitText from "../components/reactbits/SplitText.jsx";
-import AppWindow from "../components/AppWindow.jsx";
 import Showreel from "../components/Showreel.jsx";
 import Icon from "../components/Icon.jsx";
 import { go } from "../components/Header.jsx";
@@ -69,12 +68,11 @@ export default function Hero() {
           </div>
         </div>
         <div className="hero-visual">
-          <AppWindow className="hero-window">
-            <Showreel
-              startDelay={900}
-              label="A tour of the app with a voiceover and music: a jump to the Eiffel Tower; a car route across London played at real speeds; road-aware driving on a trip to Heathrow; the iPhone's screen mirrored and swiped from the PC; then AI: Claude, connected through the app's MCP server, drives the iPhone to Heathrow and checks it in Find My, finds what drains the battery in Settings and sorts the home screen into folders (the phone screen is a stand-in drawn for the recording)"
-            />
-          </AppWindow>
+          <Showreel
+            className="hero-window"
+            startDelay={900}
+            label="A tour of the app with a voiceover and music: a jump to the Eiffel Tower; a car route across London played at real speeds; road-aware driving on a trip to Heathrow; the iPhone's screen mirrored and swiped from the PC; then AI: Claude, connected through the app's MCP server, drives the iPhone to Heathrow and checks it in Find My, finds what drains the battery in Settings and sorts the home screen into folders (the phone screen is a stand-in drawn for the recording)"
+          />
         </div>
       </div>
     </section>

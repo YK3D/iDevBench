@@ -51,10 +51,12 @@
 }
 .hero-window { will-change: transform; backface-visibility: hidden; }
 /* the hero tour's controls, over the video */
+.reel-wrap { position: relative; }
 .reel { position: absolute; inset: 0; }
 .reel video { cursor: pointer; }
-.reel-bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 12px;
-  pointer-events: none; background: linear-gradient(to top, rgba(0, 0, 0, 0.42), transparent); }
+.reel-bar { position: absolute; left: 1px; right: 1px; bottom: 1px; display: flex; align-items: center; gap: 8px; padding: 12px;
+  pointer-events: none; background: linear-gradient(to top, rgba(0, 0, 0, 0.42), transparent);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 .reel-bar > * { pointer-events: auto; }
 .reel-btn, .reel-sound:not(.off), .reel-q > button { border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(14, 15, 18, 0.74);
   color: #fff; backdrop-filter: blur(8px); cursor: pointer; }
@@ -69,7 +71,8 @@
   animation: reel-pulse 1.8s ease-out infinite; pointer-events: none; }
 @keyframes reel-pulse { from { opacity: 0.85; transform: scale(1); } to { opacity: 0; transform: scale(1.22, 1.5); } }
 .reel-q { margin-left: auto; position: relative; }
-.reel-q > button { height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+.reel-q > button { height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; white-space: nowrap; }
+.reel-sound span { white-space: nowrap; }
 .reel-q ul { position: absolute; right: 0; bottom: calc(100% + 6px); list-style: none; margin: 0; padding: 4px; min-width: 116px;
   background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow-md); }
 .reel-q li button { width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: var(--text-2);
@@ -80,9 +83,12 @@
   display: grid; place-items: center; background: rgba(14, 15, 18, 0.72); color: #fff; backdrop-filter: blur(8px); cursor: pointer; }
 .reel-big svg { width: 30px; height: 30px; margin-left: 4px; }
 .reel button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
-@media (max-width: 600px) {
-  .reel-bar { padding: 8px; gap: 6px; }
+/* phones: the controls under the video, so they don't cover it */
+@media (max-width: 700px) {
+  .reel-bar { position: static; padding: 10px 0 0; gap: 6px; background: none; }
+  .reel-sound.off { padding: 0 13px 0 11px; }
   .reel-sound.off span { font-size: 13px; }
+  .reel-auto { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .reel-sound.off::after { animation: none; } }
 @media (max-width: 900px) {
