@@ -1,5 +1,7 @@
 # Working on this repository
 
+iDevBench is a free Windows toolkit for working with an iPhone over USB, with no jailbreak and no Mac: GPS location simulation (teleport, road-following routes, GPX replay, keyboard walking) and screen mirroring/control. Formerly *Location Spoofer*; some release links still use the `YK3D/iPhone-location-spoofer` name. It needs Apple Devices from the Microsoft Store. The `standalone/` edition is the recommended download; `browser/` exists for iOS 17.0–17.3 and needs admin rights once per session.
+
 ## Branches (follow these rules for every change)
 
 | Branch | What goes there | How |
