@@ -8,9 +8,6 @@
   @font-face { font-family: "Plex"; font-weight: 100 700; src: url("/font/ibm-plex-sans-latin-wght-normal.woff2") format("woff2"); }
   html, body { margin: 0; width: 1920px; height: 1200px; overflow: hidden; background: #0c0d0f; }
   body { position: relative; font-family: "Plex", sans-serif; color: #f3f4f6; -webkit-font-smoothing: antialiased; }
-  #bg { position: absolute; inset: 0; background:
-    radial-gradient(ellipse 46% 40% at 50% 54%, rgba(16, 185, 129, var(--glow, 0.16)), transparent 70%),
-    radial-gradient(ellipse 120% 90% at 50% 50%, #131417 0%, #0b0c0e 70%); }
   canvas { position: absolute; inset: 0; }
   #vignette { position: absolute; inset: 0; pointer-events: none; opacity: 0;
     background: radial-gradient(ellipse 80% 75% at 50% 50%, transparent 55%, rgba(0, 0, 0, 0.55) 100%); }
@@ -30,19 +27,32 @@
   .tagline { position: absolute; left: 0; right: 0; top: calc(50% + 128px); text-align: center; font-size: 34px;
     font-weight: 450; color: #b9bec6; letter-spacing: 0.01em; }
   .tagline b { color: #34d399; font-weight: 550; }
+  .credit { position: absolute; left: 0; right: 0; top: calc(50% + 196px); text-align: center; font-size: 27px; font-weight: 450;
+    color: #8d949d; letter-spacing: 0.01em; }
+  .credit b { color: #e8eaed; font-weight: 550; }
+  .credit span { color: #34d399; }
+  /* subtitles: the voiceover's words under the footage; the word being said lights up */
+  #cap .cw { transition: none; color: rgba(243, 244, 246, 0.42); }
+  #cap .cw.said { color: #f3f4f6; }
+  #cap .cw.now { color: #34d399; }
+  #cap { position: absolute; left: 50%; bottom: 64px; max-width: 1560px; padding: 15px 30px 17px; border-radius: 18px;
+    background: rgba(10, 11, 13, 0.72); backdrop-filter: blur(14px); box-shadow: 0 10px 40px -10px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.07);
+    font-size: 47px; font-weight: 500; letter-spacing: -0.012em; line-height: 1.25; color: #f3f4f6; text-align: center; white-space: nowrap; opacity: 0; }
 </style>
 </head>
 <body>
-<div id="bg"></div>
+<canvas id="bg" width="1920" height="1200"></canvas>
 <canvas id="cv" width="1920" height="1200"></canvas>
 <div id="vignette"></div>
 <div id="card"></div>
+<div id="cap"></div>
 <div id="logo" hidden>
   <div class="lockup">
     <img src="/icon.png" alt="">
-    <div class="wordmark"><span>Location Spoofer</span></div>
+    <div class="wordmark"><span>iDevBench</span></div>
   </div>
   <div class="tagline"></div>
+  <div class="credit">Made by <b>YK3D</b> · <span>idevbench.vercel.app</span></div>
 </div>
 <script>
 const W = 1920, H = 1200;
@@ -51,6 +61,35 @@ const ctx = cv.getContext("2d");
 const acc = new OffscreenCanvas(W, H);
 const actx = acc.getContext("2d");
 for (const c of [ctx, actx]) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = "high"; }
+
+// The background behind the title cards: a dark radial gradient, a soft green glow and a vignette,
+// computed in floating point and dithered with fine noise. A CSS gradient this dark spans only a few
+// 8-bit levels, which shows as rings that the video encoder turns into flickering blocks.
+function drawBackground() {
+  const c = document.getElementById("bg").getContext("2d");
+  const img = c.createImageData(W, H), d = img.data;
+  const mix = (a, b, t) => a + (b - a) * t;
+  const smooth = (t) => t * t * (3 - 2 * t);
+  let seed = 12345;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const bx = (x - W / 2) / (1.2 * W), by = (y - H / 2) / (0.9 * H);
+      const tb = Math.min(1, Math.sqrt(bx * bx + by * by) / 0.7);
+      let r = mix(0x13, 0x0b, tb), g = mix(0x14, 0x0c, tb), b = mix(0x17, 0x0e, tb);
+      const gx = (x - W / 2) / (0.46 * W), gy = (y - H * 0.54) / (0.40 * H);
+      const glow = 0.14 * (1 - smooth(Math.min(1, Math.sqrt(gx * gx + gy * gy) / 0.75)));
+      r = mix(r, 16, glow); g = mix(g, 185, glow); b = mix(b, 129, glow);
+      const vx = (x - W / 2) / (0.8 * W), vy = (y - H / 2) / (0.75 * H);
+      const vt = Math.max(0, Math.min(1, (Math.sqrt(vx * vx + vy * vy) - 0.55) / 0.45));
+      const dark = 1 - 0.55 * 0.4 * vt;
+      const n = (rnd() + rnd() - 1) * 1.6; // triangular noise, about ±1.6 levels
+      const i = (y * W + x) * 4;
+      d[i] = r * dark + n; d[i + 1] = g * dark + n; d[i + 2] = b * dark + n; d[i + 3] = 255;
+    }
+  }
+  c.putImageData(img, 0, 0);
+}
 
 // decoded frames, newest last (a frame is ~37 MB decoded, so keep only a few)
 const cache = new Map();
@@ -174,19 +213,41 @@ function renderLogo(L) {
   tag.style.opacity = tg.toFixed(3);
   tag.style.filter = `blur(${((1 - tg) * 8).toFixed(2)}px)`;
   tag.style.transform = `translateY(${((1 - tg) * 14).toFixed(1)}px)`;
+  const cr = root.querySelector(".credit"), ck = ease.out(clamp01((t - 1500) / 600));
+  cr.style.opacity = ck.toFixed(3);
+  cr.style.filter = `blur(${((1 - ck) * 8).toFixed(2)}px)`;
+  cr.style.transform = `translateY(${((1 - ck) * 14).toFixed(1)}px)`;
   const out = ease.inOut(clamp01((t - (L.dur - 600)) / 600));
   root.style.opacity = (1 - out).toFixed(3);
   root.style.filter = `blur(${(out * 10).toFixed(2)}px)`;
 }
 
+let capKey = null;
 window.render = async (f) => {
-  document.getElementById("bg").style.setProperty("--glow", f.glow.toFixed(3));
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, W, H);
   for (const L of f.layers) await drawFootage(L);
   document.getElementById("vignette").style.opacity = f.vignette.toFixed(3);
   renderCard(f.card);
   renderLogo(f.logo);
+  const cap = document.getElementById("cap");
+  if (f.caption) {
+    if (capKey !== f.caption.id) {
+      cap.replaceChildren(...f.caption.words.flatMap((w, i) => {
+        const s = document.createElement("span");
+        s.className = "cw";
+        s.textContent = w;
+        return i ? [" ", s] : [s];
+      }));
+      capKey = f.caption.id;
+    }
+    cap.querySelectorAll(".cw").forEach((s, i) => {
+      s.classList.toggle("said", i < f.caption.now);
+      s.classList.toggle("now", i === f.caption.now);
+    });
+    cap.style.opacity = f.caption.a.toFixed(3);
+    cap.style.transform = `translate(-50%, ${((1 - f.caption.a) * 14).toFixed(1)}px)`;
+  } else cap.style.opacity = "0";
   await new Promise((r) => requestAnimationFrame(() => r()));
 };
 window.wordWidth = () => {
@@ -196,7 +257,7 @@ window.wordWidth = () => {
   root.hidden = true;
   return w;
 };
-window.ready = async () => { await document.fonts.load('520 74px "Plex"'); await document.fonts.ready; await document.querySelector("img").decode(); };
+window.ready = async () => { drawBackground(); await document.fonts.load('520 74px "Plex"'); await document.fonts.ready; await document.querySelector("img").decode(); };
 </script>
 </body>
 </html>

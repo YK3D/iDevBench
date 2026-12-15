@@ -18,7 +18,8 @@ export default function Clip({ name, label, active = true, className = "", start
       if (visible && active && ready) v.play().catch(() => {});
       else v.pause();
     };
-    const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); }, { threshold: 0.2 });
+    // any visible part counts: the hero video often starts mostly below the fold
+    const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); }, { threshold: 0 });
     io.observe(v);
     const t = ready ? 0 : setTimeout(() => { ready = true; sync(); }, startDelay);
     sync();
