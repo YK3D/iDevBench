@@ -21,7 +21,7 @@ Over USB, with no jailbreak and no Mac. No accounts, no telemetry.</p>
 <p align="center"><a href="https://idevbench.vercel.app"><img src="docs/screenshots/demo.webp" width="900" alt="The app building a car route across London: two checkpoints are placed, the build shows each step, then three alternative routes appear labelled with their extra time"></a><br>
 <sub>Try a smaller version of the app in your browser at <a href="https://idevbench.vercel.app">idevbench.vercel.app</a>.</sub></p>
 
-## At a glance
+## Main Features
 
 | 📍 **GPS location** | 📱 **Screen mirroring** (iOS 27+) | 🤖 **AI agents** |
 |---|---|---|
