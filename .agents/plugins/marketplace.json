@@ -1,0 +1,20 @@
+{
+  "name": "idevbench",
+  "interface": {
+    "displayName": "iDevBench"
+  },
+  "plugins": [
+    {
+      "name": "idevbench",
+      "source": {
+        "source": "local",
+        "path": "./plugins/idevbench"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -16,6 +16,11 @@ on:
       - "browser/NOTICE"
       - "website/**"
       - ".claude/**"
+      # AI agent plugin and extension files: no part of the app
+      - "plugins/**"
+      - ".claude-plugin/**"
+      - ".agents/**"
+      - "gemini-extension.json"
   workflow_dispatch:
 
 permissions:

@@ -15,6 +15,7 @@ Test builds from the `dev` branch are marked as pre-releases.
 - **Open source:** iDevBench is now under the MIT License (the browser edition stays GPL v3 or later). The repository is now [YK3D/iDevBench](https://github.com/YK3D/iDevBench).
 - **New file names:** the downloads are now `iDevBench.exe` and `iDevBenchBrowser.exe`. Copies installed under the old names keep updating.
 - The setup guide has a step for screen mirroring.
+- **More ways to connect AI agents:** install commands for OpenAI Codex, Gemini CLI and GitHub Copilot CLI, and one-click links for Cursor and VS Code, next to the Claude Code plugin (see the README).
 - Fixed: the default map stayed blank while OpenFreeMap serves its backup map.
 - Fixed: when you started moving with the joystick, the position on the map could stay still for up to 2 seconds.
 - Fixed: in the Mirroring section, a hidden side menu could not be shown again. The phone shown before the picture arrives is now in shades of grey, with its side buttons where an iPhone has them.

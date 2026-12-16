@@ -1,0 +1,10 @@
+{
+  "name": "idevbench",
+  "version": "1.0.0",
+  "description": "Use a real iPhone through the iDevBench app: see and control its screen, set and move its GPS location. Needs iDevBench open on the same computer.",
+  "mcpServers": {
+    "idevbench": {
+      "httpUrl": "http://127.0.0.1:8766/mcp"
+    }
+  }
+}
