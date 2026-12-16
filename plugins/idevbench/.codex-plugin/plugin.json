@@ -1,0 +1,34 @@
+{
+  "name": "idevbench",
+  "version": "1.0.0",
+  "description": "Use a real iPhone from Codex through the iDevBench app: see and control its screen, set and move its GPS location. Needs iDevBench open on the same computer.",
+  "author": {
+    "name": "YK3D",
+    "url": "https://github.com/YK3D"
+  },
+  "homepage": "https://idevbench.vercel.app",
+  "repository": "https://github.com/YK3D/iDevBench",
+  "license": "MIT",
+  "keywords": ["iphone", "ios", "mirroring", "location", "testing", "automation"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "iDevBench",
+    "shortDescription": "Use a real iPhone: screen, taps, typing and GPS location",
+    "longDescription": "Connects Codex to the iDevBench app on Windows. Codex can take screenshots of a connected iPhone, tap, swipe and type on it, and set or move its GPS location (teleport, road routes, GPX tracks). The iDevBench app must be open on the same computer.",
+    "developerName": "YK3D",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Write"],
+    "websiteURL": "https://idevbench.vercel.app",
+    "privacyPolicyURL": "https://idevbench.vercel.app/privacy",
+    "termsOfServiceURL": "https://idevbench.vercel.app/terms",
+    "defaultPrompt": [
+      "Take a screenshot of my iPhone",
+      "Set my iPhone's location to the Eiffel Tower",
+      "Drive my iPhone from here to the nearest airport"
+    ],
+    "brandColor": "#2CC98C",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

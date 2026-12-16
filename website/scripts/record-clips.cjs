@@ -1,5 +1,4 @@
-// Short clips of the real app for the website (website/public/media) and the README animation
-// (docs/screenshots/demo.webp). Same default look as the README screenshots: Graphite theme, dark
+// Short clips of the real app for the website (website/public/media). Same default look as the README screenshots: Graphite theme, dark
 // OpenFreeMap map, and the app's own simulated iPhone.
 //
 //   1. Start the browser edition from source with an empty data folder:
@@ -19,7 +18,6 @@ const { chromium } = require("playwright");
 
 const URL = process.env.URL || "http://127.0.0.1:8765/";
 const OUT = process.env.OUT || path.join(__dirname, "..", "public", "media");
-const README_ANIM = path.join(__dirname, "..", "..", "docs", "screenshots", "demo.webp");
 const VIEW = { width: 1280, height: 800 };
 const wait = (page, ms) => page.waitForTimeout(ms);
 // ONLY=themes,teleport records just those clips (the others are skipped, with their set-up)
@@ -126,7 +124,7 @@ async function mapPoint(page, lat, lon) {
 }
 
 // ---------- recording ----------
-async function record(page, name, body, { readme = false } = {}) {
+async function record(page, name, body) {
   if (!want(name)) return;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `clip-${name}-`));
   const cdp = await page.context().newCDPSession(page);
@@ -163,10 +161,6 @@ async function record(page, name, body, { readme = false } = {}) {
   ff("-vf", vf, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "36", "-row-mt", "1", "-an", path.join(OUT, `${name}.webm`));
   ff("-vf", vf, "-c:v", "libx264", "-preset", "slow", "-crf", "27", "-movflags", "+faststart", "-an", path.join(OUT, `${name}.mp4`));
   ff("-vf", "scale=1280:-2", "-frames:v", "1", "-ss", String(Math.max(0, total - 0.1)), "-c:v", "libwebp", "-quality", "80", path.join(OUT, `${name}-poster.webp`));
-  if (readme) {
-    // the README's animation: smaller and at 15 fps so GitHub shows it quickly
-    ff("-vf", "fps=15,scale=900:-2:flags=lanczos", "-c:v", "libwebp_anim", "-loop", "0", "-quality", "70", "-compression_level", "6", README_ANIM);
-  }
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(`${name}: ${frames.length} frames, ${(ended - started).toFixed(1)} s`);
 }
@@ -222,7 +216,7 @@ async function record(page, name, body, { readme = false } = {}) {
     await moveTo(page, { x: VIEW.width - 160, y: 140 });
     await mapIdle(page);
     await wait(page, 1100);
-  }, { readme: true });
+  });
 
   // 3. Playback: a short drive past Westminster with the live speed and heading
   if (want("playback")) {

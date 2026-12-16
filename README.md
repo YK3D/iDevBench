@@ -8,40 +8,41 @@ Over USB, with no jailbreak and no Mac. No accounts, no telemetry.</p>
 <p align="center"><sub>iDevBench was previously called <i>Location Spoofer</i>. Updating keeps your settings, favourites and routes.</sub></p>
 
 <p align="center">
+  <a href="https://github.com/YK3D/iDevBench/releases?q=standalone&expanded=true"><b>Download iDevBench</b></a> ·
   <a href="https://idevbench.vercel.app"><b>Website and live demo</b></a> ·
-  <a href="https://github.com/YK3D/iDevBench/releases?q=standalone&expanded=true"><b>⬇ Download iDevBench</b></a> ·
-  <a href="https://github.com/YK3D/iDevBench/releases?q=browser&expanded=true">Browser edition</a> ·
   <a href="#getting-started">Getting started</a> ·
-  <a href="#features">Features</a> ·
-  <a href="https://apps.microsoft.com/detail/9np83lwlpz9k">Apple Devices (required)</a> ·
-  <a href="PRIVACY.md">Privacy</a> ·
-  <a href="TERMS.md">Terms</a>
+  <a href="#ai-agents">AI agents</a> ·
+  <a href="#features">All features</a> ·
+  <a href="https://apps.microsoft.com/detail/9np83lwlpz9k">Apple Devices (required)</a>
 </p>
 
-<p align="center"><a href="https://idevbench.vercel.app"><img src="docs/screenshots/demo.webp" width="900" alt="The app building a car route across London: two checkpoints are placed, the build shows each step, then three alternative routes appear labelled with their extra time"></a><br>
-<sub>Try a smaller version of the app in your browser at <a href="https://idevbench.vercel.app">idevbench.vercel.app</a>.</sub></p>
+<p align="center"><a href="https://idevbench.vercel.app/media/showreel-900p.mp4"><img src="docs/screenshots/tour-poster.webp" width="900" alt="Play the one-minute tour of iDevBench, with sound"></a><br>
+<sub>Click to play the tour with sound. You can also try a smaller version of the app in your browser at <a href="https://idevbench.vercel.app">idevbench.vercel.app</a>.</sub></p>
 
-## Main Features
+## What it does
 
-| 📍 **GPS location** | 📱 **Screen mirroring** (iOS 27+) | 🤖 **AI agents** |
-|---|---|---|
-| Teleport anywhere: click the map, search, or paste a Google Maps link | See the iPhone's screen live, with its sound | Claude, Codex, Cursor, Gemini, Copilot and others can use the phone for you |
-| Drive routes on real roads at realistic speeds, with bends, roundabouts and braking | Click to tap, drag to swipe, scroll, Ctrl + wheel to pinch, type with your keyboard | One prompt to paste, or one button for Claude Desktop ([how](#ai-agents)) |
-| Walk, cycle, sail or go straight; several route options to compare | Home, Lock, Volume, Siri, app switcher, Control Centre and Back buttons | They take screenshots, tap, type, set the location and drive routes |
-| Replay GPX files, or move live with a joystick (W A S D) | Screenshots and recordings with sound; the picture turns with the phone | Built-in guide, and a passcode rule: only if you give it |
-| Offline maps, dark and light themes, keyboard shortcuts | Live stats: frame rate, and the iPhone's CPU, memory, GPU and temperature | A local API for your own scripts ([docs](docs/API.md)) |
+**Change your iPhone's location**
+* Teleport anywhere: click the map, search for a place, or paste a Google Maps link.
+* Drive, walk or cycle a route on real roads at realistic speeds.
+* Replay GPX files, or move live with the W A S D keys.
+
+**See and control your iPhone's screen** (iOS 27 and newer)
+* See the screen live on your PC, with its sound.
+* Use it with your mouse and keyboard: tap, swipe, scroll and type.
+* Take screenshots and record videos.
+
+**Let an AI agent use your iPhone**
+* Works with Claude, Codex, Cursor, Gemini, GitHub Copilot and others.
+* The agent can look at the screen, tap, type, set the location and drive routes.
+* Set up with one copied prompt or one install command ([how](#ai-agents)).
 
 > **Use it responsibly.** Location simulation is meant for testing apps, demos and privacy. Many games, dating, banking, school, work and delivery apps forbid fake locations and may suspend your account. Apps can also detect simulation or use Wi-Fi, IP address and motion sensors, which this tool does not change. See the [Terms of Use](TERMS.md).
 
-## Contents
-
-[Which download](#which-download-should-i-use) · [Getting started](#getting-started) · [AI agents](#ai-agents) · [Features](#features) · [Screenshots](#screenshots) · [Updates](#updates-and-test-builds) · [Google Maps](#optional-google-maps) · [Privacy](#privacy) · [Licence](#licence)
-
 ## Which download should I use?
 
-Most people should use the **standalone app**. The browser edition exists for iPhones on iOS 17.0–17.3.
+Use the **standalone app**. The browser edition is not recommended: it is bigger, slower to start and needs administrator permission. Use it only if your iPhone is on iOS 17.0–17.3.
 
-| | **Standalone app** (recommended) | Browser edition |
+| | **Standalone app** (recommended) | Browser edition (not recommended) |
 |---|---|---|
 | Download | [`iDevBench.exe`](https://github.com/YK3D/iDevBench/releases?q=standalone&expanded=true) | [`iDevBenchBrowser.exe`](https://github.com/YK3D/iDevBench/releases?q=browser&expanded=true) |
 | Window | Its own app window | Opens in your web browser, plus a console window |
@@ -50,7 +51,7 @@ Most people should use the **standalone app**. The browser edition exists for iP
 | iOS 17.0–17.3 | ❌ | ✅ (needs administrator permission once per session) |
 | Screen mirroring and control (iOS 27 and newer) | ✅ with sound | ✅, sound only on a Mac |
 
-Both have the same look and features (apart from the differences above), and both update themselves. Copies installed under the old names (`LocationSpooferStandalone.exe`, `LocationSpooferBrowser.exe`) keep updating too.
+Both update themselves. Copies installed under the old names (`LocationSpooferStandalone.exe`, `LocationSpooferBrowser.exe`) keep updating too.
 
 ## Getting started
 
@@ -99,27 +100,29 @@ Both have the same look and features (apart from the differences above), and bot
 
 ## AI agents
 
-Let an AI agent use your iPhone: it can see the screen, tap and type, set the location and drive routes, while iDevBench is open.
+Let an AI agent use your iPhone while iDevBench is open: it can see the screen, tap and type, set the location and drive routes.
 
-<p align="center"><a href="https://idevbench.vercel.app/#phone"><img src="docs/screenshots/agent.webp" width="900" alt="Claude Code, connected to iDevBench, is asked to drive from the current location to the airport and check it on the screen: it finds Heathrow, starts a car route, opens Find My on the mirrored iPhone and sees it moving"></a><br>
-<sub>Claude drives the iPhone to Heathrow and checks it in Find My. Recorded with the app's simulated iPhone, so the phone screen is a stand-in; the app and the tool calls are real. The full tour, with sound, is on the <a href="https://idevbench.vercel.app">website</a>.</sub></p>
-
-<table><tr>
-<td align="center"><img src="docs/logos/claude.svg" width="36" height="36" alt=""><br>Claude Code<br>Claude Desktop</td>
-<td align="center"><img src="docs/logos/codex.svg" width="36" height="36" alt=""><br>OpenAI Codex</td>
-<td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logos/cursor-dark.svg"><img src="docs/logos/cursor.svg" width="36" height="36" alt=""></picture><br>Cursor</td>
-<td align="center"><img src="docs/logos/gemini.svg" width="36" height="36" alt=""><br>Gemini CLI</td>
-<td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logos/githubcopilot-dark.svg"><img src="docs/logos/githubcopilot.svg" width="36" height="36" alt=""></picture><br>GitHub Copilot<br>(VS Code)</td>
-<td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logos/windsurf-dark.svg"><img src="docs/logos/windsurf.svg" width="36" height="36" alt=""></picture><br>Windsurf</td>
+<table align="center"><tr>
+<td align="center" valign="top" width="120"><img src="docs/logos/claude.svg" width="36" height="36" alt=""><br>Claude Code<br>Claude Desktop</td>
+<td align="center" valign="top" width="120"><img src="docs/logos/codex.svg" width="36" height="36" alt=""><br>OpenAI Codex</td>
+<td align="center" valign="top" width="120"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logos/cursor-dark.svg"><img src="docs/logos/cursor.svg" width="36" height="36" alt=""></picture><br>Cursor</td>
+<td align="center" valign="top" width="120"><img src="docs/logos/gemini.svg" width="36" height="36" alt=""><br>Gemini CLI</td>
+<td align="center" valign="top" width="120"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logos/githubcopilot-dark.svg"><img src="docs/logos/githubcopilot.svg" width="36" height="36" alt=""></picture><br>GitHub Copilot</td>
+<td align="center" valign="top" width="120"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logos/windsurf-dark.svg"><img src="docs/logos/windsurf.svg" width="36" height="36" alt=""></picture><br>Windsurf</td>
 </tr></table>
 
-…and any other app that supports MCP servers.
+<p align="center">…and any other app that supports MCP servers.</p>
+
+**The easy way (any agent):**
 
 1. In iDevBench, open **Settings › AI agents** (or press **Connect an AI agent** in the Mirroring section).
 2. Press **Copy prompt** and paste it into your agent once. The agent adds iDevBench to its own settings.
 3. **Claude Desktop** can't do that from a chat: press **Add to Claude Desktop** instead, then quit Claude and open it again.
 
-Claude Code can also install it as a plugin:
+**Or install it directly:**
+
+<details>
+<summary><b>Claude Code</b></summary>
 
 ```bash
 claude plugin marketplace add YK3D/iDevBench
@@ -128,6 +131,60 @@ claude plugin marketplace add YK3D/iDevBench
 ```bash
 claude plugin install idevbench@idevbench
 ```
+
+</details>
+
+<details>
+<summary><b>OpenAI Codex</b></summary>
+
+```bash
+codex plugin marketplace add YK3D/iDevBench
+```
+
+```bash
+codex plugin add idevbench@idevbench
+```
+
+</details>
+
+<details>
+<summary><b>Gemini CLI</b></summary>
+
+```bash
+gemini extensions install https://github.com/YK3D/iDevBench
+```
+
+</details>
+
+<details>
+<summary><b>GitHub Copilot CLI</b></summary>
+
+```bash
+copilot plugin marketplace add YK3D/iDevBench
+```
+
+```bash
+copilot plugin install idevbench@idevbench
+```
+
+</details>
+
+<details>
+<summary><b>Cursor and VS Code</b></summary>
+
+Open one of these links and confirm in the app:
+
+* [Add to Cursor](https://cursor.com/en/install-mcp?name=idevbench&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjg3NjYvbWNwIn0%3D)
+* [Add to VS Code](https://vscode.dev/redirect/mcp/install?name=idevbench&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22http%3A%2F%2F127.0.0.1%3A8766%2Fmcp%22%7D) (GitHub Copilot in VS Code)
+
+</details>
+
+<details>
+<summary><b>Any other app</b></summary>
+
+Add an MCP server with the address `http://127.0.0.1:8766/mcp` (the browser edition uses port 8765). Apps that can only start a program can run `iDevBench.exe --mcp` instead. More in [docs/API.md](docs/API.md#ai-agents-mcp).
+
+</details>
 
 The agent reads a built-in guide on how to use the phone safely. It only enters your passcode if you ask it to and give it the passcode. Screenshots go to the AI service the agent runs on. Details: [docs/API.md](docs/API.md#ai-agents-mcp).
 
@@ -188,7 +245,7 @@ The agent reads a built-in guide on how to use the phone safely. It only enters 
 * **Screenshots and recordings:** save a picture, or record the screen with its sound as a video file, to your Downloads folder or a folder you choose in *Settings › Mirroring*.
 * **Stats** shows the stream's frame rate, data rate and delay, and the iPhone's CPU, memory, GPU, battery and temperature; **Restart stream** restarts a frozen picture (the app also does this by itself).
 * **For developers:** other programs on your computer can watch the screen, tap, type and set the location through the [local API](docs/API.md).
-* **AI agents:** connect Claude, Codex, Cursor or another AI app to iDevBench and the agent can use the phone: see the screen, tap and type, set the location and drive routes. *Settings › AI agents* has one prompt to paste into the agent, and a button for Claude Desktop. There is also a [Claude Code plugin](docs/API.md#ai-agents-mcp).
+* **AI agents:** connect Claude, Codex, Cursor or another AI app to iDevBench and the agent can use the phone: see the screen, tap and type, set the location and drive routes. *Settings › AI agents* has one prompt to paste into the agent, and a button for Claude Desktop. There are also [install commands and plugins](#ai-agents) for Claude Code, Codex, Gemini CLI, Copilot, Cursor and VS Code.
 
 </details>
 
@@ -251,7 +308,7 @@ The screenshots are made by [`docs/screenshots/capture.js`](docs/screenshots/cap
 
 The app checks for updates when it starts and every few hours. It downloads them in the background, checks that the download is intact and installs them when you press **Restart now**, or the next time you open the app.
 
-Want new features early? In **⚙ Settings › Updates** you can switch to **Test builds**. They may contain bugs; switch back to *Stable releases* at any time.
+Want new features early? In **Settings › Updates** you can switch to **Test builds**. They may contain bugs; switch back to *Stable releases* at any time.
 
 </details>
 
@@ -260,7 +317,7 @@ Want new features early? In **⚙ Settings › Updates** you can switch to **Tes
 <details>
 <summary><b>Use Google for routing</b></summary>
 
-Routes can come from Google Maps if you add your own API key in **⚙ Settings › Google Maps**:
+Routes can come from Google Maps if you add your own API key in **Settings › Google Maps**:
 
 1. Create a project and an API key in the [Google Cloud console](https://console.cloud.google.com/).
 2. Enable the **Routes API** and the **Map Tiles API**.

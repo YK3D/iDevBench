@@ -39,13 +39,13 @@ site when anything under `website/` or one of those files changes (`ignoreComman
 | `src/sim/Simulator.jsx` | The in-browser demo (MapLibre, OpenFreeMap tiles with the app's dark-map colours). Once the visitor starts scrolling, the map's data for its first view downloads in the background (`src/sim/prefetch.js`) and its code loads when the browser is idle; the map is created at a pause in the scrolling within about a screen of the demo |
 | `api/releases.js` | Latest stable release of each edition. An optional `GITHUB_TOKEN` environment variable raises GitHub's rate limit |
 | `public/media/` | Clips of the real app made by `scripts/record-clips.cjs`, and the showreel made by `scripts/showreel/` |
+| `public/llms.txt`, `robots.txt`, `sitemap.xml` | A summary of the app for AI assistants ([llmstxt.org](https://llmstxt.org)), and the page list for search engines. Keep `llms.txt` in step with the README |
 | `scripts/make-contours.py` | Draws the topographic lines behind the hero (`src/assets/contours.svg`) |
 
 ## Clips
 
 `scripts/record-clips.cjs` records the real app with its simulated iPhone (Graphite theme, dark map), the
-same way `docs/screenshots/capture.js` takes the README screenshots, and also makes the README's animation
-(`docs/screenshots/demo.webp`). Start the browser edition first:
+same way `docs/screenshots/capture.js` takes the README screenshots. Start the browser edition first:
 
 ```bash
 cd browser && SPOOFER_DATA_DIR=$(mktemp -d) python -m spoofer --port 8765 --no-browser --no-update
