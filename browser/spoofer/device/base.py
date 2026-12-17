@@ -11,6 +11,10 @@ class DeviceError(Exception):
     """A problem talking to the device, with a message meant for the user."""
 
 
+# A location sent while the iPhone is being reached again after a drop gets this answer at once.
+RECONNECTING = "The iPhone is reconnecting, so the location wasn't sent. Try again in a moment."
+
+
 @dataclass
 class DeviceInfo:
     udid: str
@@ -39,6 +43,12 @@ class DeviceDriver(ABC):
     @property
     def connected(self) -> bool:
         return self.info is not None
+
+    @property
+    def reconnecting(self) -> bool:
+        """True while the phone dropped out and the driver is reaching it again. It stays connected
+        meanwhile, and locations are refused at once with RECONNECTING."""
+        return False
 
     @abstractmethod
     async def list_devices(self) -> list[dict]: ...

@@ -1,8 +1,31 @@
 {
- "instructions": "Controls a real iPhone through the iDevBench app: its GPS location (teleport, routes, tracks, joystick) and, with iOS 27+, its screen. Call the guide tool first: it explains how to work with the phone. For the screen: start_mirroring once, then repeat screenshot, one action, screenshot. Positions are fractions of the screenshot. Don't buy, send, post or delete anything unless the user asked for exactly that. Enter the passcode only if the user asks you to and gives it to you; never store or repeat it.",
+ "instructions": "Controls a real iPhone through the iDevBench app: its GPS location (teleport, routes, tracks, joystick) and, with iOS 27+, its screen. Call the guide tool first: it explains how to work with the phone. For the screen: screen_start once, then repeat screen_screenshot, one action, screen_screenshot. Positions are fractions of the screenshot. Don't buy, send, post or delete anything unless the user asked for exactly that. Enter the passcode only if the user asks you to and gives it to you; never store or repeat it.",
+ "toolsets": {
+  "core": {
+   "title": "Always on: the guide, the app's status, waiting",
+   "always": true
+  },
+  "device": {
+   "title": "Connect and prepare the iPhone"
+  },
+  "location": {
+   "title": "Location: teleport, routes, tracks, joystick"
+  },
+  "screen": {
+   "title": "Screen: mirroring, screenshots, touches, buttons, typing"
+  },
+  "ui": {
+   "title": "Screen elements: read the screen as buttons and text, tap and type by name"
+  },
+  "apps": {
+   "title": "Apps: list, open and close the iPhone's apps"
+  }
+ },
  "tools": [
   {
    "name": "guide",
+   "caption": "Read the guide",
+   "toolset": "core",
    "description": "How to use the iPhone through these tools: the look-act-look loop, positions, scrolling, typing, gestures, routes, what not to do, and the passcode rules. Read it before the first action.",
    "inputSchema": {
     "type": "object",
@@ -17,8 +40,13 @@
    ]
   },
   {
-   "name": "get_status",
-   "description": "iDevBench's state: the connected iPhone, location playback (state, position, speed) and the app version.",
+   "name": "device_status",
+   "caption": "Check the app's status",
+   "aliases": [
+    "get_status"
+   ],
+   "toolset": "core",
+   "description": "iDevBench's state: the connected iPhone, location playback (state, position, speed), the app version, and whether the person paused agents (`agent.paused`: then stop and wait). `device.state` is `reconnecting` while the iPhone is being reached again after a drop: wait; a playing route carries on by itself.",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -37,12 +65,65 @@
      "version",
      "device",
      "live",
-     "player"
+     "player",
+     "agent"
     ]
    ]
   },
   {
-   "name": "list_devices",
+   "name": "device_doctor",
+   "caption": "Check the iPhone's setup",
+   "toolset": "core",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Check the iPhone's setup step by step (Apple's device service, the phone found, trusted, iOS version, Developer Mode, developer image, developer services, screen control). Each failed check has user_action (tell the user) and sometimes agent_action (a tool that fixes it). Use it when something fails and the error isn't clear.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/doctor"
+    ]
+   ]
+  },
+  {
+   "name": "agent_activity",
+   "caption": "Read the activity log",
+   "toolset": "core",
+   "editions": [
+    "standalone"
+   ],
+   "description": "What agents and other programs did with the iPhone through iDevBench, oldest first (the newest `limit`, default 30): each step's caption, outcome (done, not_sent, unknown, ok, error), code and time, plus the app's notes (paused, mirroring lost or back). Read it after losing track of what was already done, before repeating anything. `paused` says whether the person paused agents.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "description": "How many of the newest entries (default 30)."
+     }
+    }
+   },
+   "call": [
+    [
+     "GET",
+     "/api/agent"
+    ]
+   ]
+  },
+  {
+   "name": "device_list",
+   "caption": "List the iPhones",
+   "aliases": [
+    "list_devices"
+   ],
+   "toolset": "device",
    "description": "iPhones connected to this computer (USB or Wi-Fi).",
    "inputSchema": {
     "type": "object",
@@ -58,7 +139,12 @@
    ]
   },
   {
-   "name": "connect_device",
+   "name": "device_connect",
+   "caption": "Connect to the iPhone",
+   "aliases": [
+    "connect_device"
+   ],
+   "toolset": "device",
    "description": "Connect to an iPhone for the location tools: the first one found unless udid is given. driver 'mock' uses a pretend phone (no iPhone needed). connection: auto, usb or network.",
    "inputSchema": {
     "type": "object",
@@ -96,8 +182,13 @@
    ]
   },
   {
-   "name": "disconnect_device",
-   "description": "Disconnect from the iPhone (its simulated location stays until clear_location).",
+   "name": "device_disconnect",
+   "caption": "Disconnect the iPhone",
+   "aliases": [
+    "disconnect_device"
+   ],
+   "toolset": "device",
+   "description": "Disconnect from the iPhone (its simulated location stays until location_clear).",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -113,7 +204,12 @@
    ]
   },
   {
-   "name": "mount_developer_image",
+   "name": "device_mount_image",
+   "caption": "Set up the iPhone's developer services",
+   "aliases": [
+    "mount_developer_image"
+   ],
+   "toolset": "device",
    "description": "Mount Apple's Developer Disk Image, which location simulation and mirroring need (normally done when connecting). The iPhone must be unlocked.",
    "inputSchema": {
     "type": "object",
@@ -130,7 +226,12 @@
    ]
   },
   {
-   "name": "reveal_developer_mode",
+   "name": "device_reveal_developer_mode",
+   "caption": "Show the Developer Mode switch",
+   "aliases": [
+    "reveal_developer_mode"
+   ],
+   "toolset": "device",
    "description": "Make the iPhone show its Developer Mode switch (Settings > Privacy & Security); the user then turns it on and restarts the phone.",
    "inputSchema": {
     "type": "object",
@@ -147,7 +248,12 @@
    ]
   },
   {
-   "name": "search_place",
+   "name": "location_search",
+   "caption": "Search for {q}",
+   "aliases": [
+    "search_place"
+   ],
+   "toolset": "location",
    "description": "Find a place by name or address; returns candidates with lat and lon.",
    "inputSchema": {
     "type": "object",
@@ -169,7 +275,12 @@
    ]
   },
   {
-   "name": "parse_map_link",
+   "name": "location_parse_link",
+   "caption": "Read a map link",
+   "aliases": [
+    "parse_map_link"
+   ],
+   "toolset": "location",
    "description": "Coordinates from a Google Maps link or pasted coordinates.",
    "inputSchema": {
     "type": "object",
@@ -191,8 +302,13 @@
    ]
   },
   {
-   "name": "set_location",
-   "description": "Teleport: the iPhone reports this GPS position until changed or cleared (connect_device first).",
+   "name": "location_set",
+   "caption": "Set the location to {lat}, {lon}",
+   "aliases": [
+    "set_location"
+   ],
+   "toolset": "location",
+   "description": "Teleport: the iPhone reports this GPS position until changed or cleared (device_connect first).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -221,7 +337,12 @@
    ]
   },
   {
-   "name": "clear_location",
+   "name": "location_clear",
+   "caption": "Stop simulating the location",
+   "aliases": [
+    "clear_location"
+   ],
+   "toolset": "location",
    "description": "Stop spoofing: the iPhone goes back to its real GPS position.",
    "inputSchema": {
     "type": "object",
@@ -238,8 +359,13 @@
    ]
   },
   {
-   "name": "drive_route",
-   "description": "Build a route through 2 or more checkpoints and play it on the iPhone at realistic speeds. legs: one per stretch between checkpoints (so checkpoints - 1), each with mode car, bike, foot, sea or straight and an optional cruise_kmh. closed: true returns to the start. Returns the route's id and summary (distance, duration). Control it with playback.",
+   "name": "location_drive_route",
+   "caption": "Drive {name|a route}",
+   "aliases": [
+    "drive_route"
+   ],
+   "toolset": "location",
+   "description": "Build a route through 2 or more checkpoints and play it on the iPhone at realistic speeds. legs: one per stretch between checkpoints (so checkpoints - 1), each with mode car, bike, foot, sea or straight and an optional cruise_kmh. closed: true returns to the start. Returns the route's id and summary (distance, duration). Control it with location_playback.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -340,7 +466,12 @@
    ]
   },
   {
-   "name": "play_track",
+   "name": "location_play_track",
+   "caption": "Play {name|a track}",
+   "aliases": [
+    "play_track"
+   ],
+   "toolset": "location",
    "description": "Play a track of points on the iPhone, like a GPX file: points are [lat, lon] or [lat, lon, seconds from the start]. Without times it moves at cruise_kmh.",
    "inputSchema": {
     "type": "object",
@@ -403,7 +534,12 @@
    ]
   },
   {
-   "name": "playback",
+   "name": "location_playback",
+   "caption": "Playback: {action}",
+   "aliases": [
+    "playback"
+   ],
+   "toolset": "location",
    "description": "Control the loaded route or track: play, pause, resume, continue (after a hold checkpoint), stop.",
    "inputSchema": {
     "type": "object",
@@ -433,7 +569,12 @@
    ]
   },
   {
-   "name": "seek_playback",
+   "name": "location_seek",
+   "caption": "Jump to {t} s on the route",
+   "aliases": [
+    "seek_playback"
+   ],
+   "toolset": "location",
    "description": "Jump to t seconds into the loaded route.",
    "inputSchema": {
     "type": "object",
@@ -456,7 +597,12 @@
    ]
   },
   {
-   "name": "playback_options",
+   "name": "location_playback_options",
+   "caption": "Change the playback options",
+   "aliases": [
+    "playback_options"
+   ],
+   "toolset": "location",
    "description": "Playback options: multiplier (speed factor), loop ('off', 'loop' or 'bounce'), jitter_m (GPS noise in metres), tick_s (seconds between updates), lap_limit (0 = no limit).",
    "inputSchema": {
     "type": "object",
@@ -492,7 +638,12 @@
    ]
   },
   {
-   "name": "joystick",
+   "name": "location_joystick",
+   "caption": "Move with the joystick",
+   "aliases": [
+    "joystick"
+   ],
+   "toolset": "location",
    "description": "Walk or drive live from the current position: moving true with a bearing (degrees, 0 = north) and speed_kmh; moving false stops.",
    "inputSchema": {
     "type": "object",
@@ -523,7 +674,12 @@
    ]
   },
   {
-   "name": "list_favourites",
+   "name": "location_favourites",
+   "caption": "Read the saved places",
+   "aliases": [
+    "list_favourites"
+   ],
+   "toolset": "location",
    "description": "The user's saved favourite places (name, lat, lon).",
    "inputSchema": {
     "type": "object",
@@ -545,8 +701,13 @@
    ]
   },
   {
-   "name": "start_mirroring",
-   "description": "Start screen mirroring; needed before screenshot and any touch, button or typing. Needs iOS 27+, Developer Mode, the cable and an unlocked iPhone. driver 'mock' uses a pretend screen.",
+   "name": "screen_start",
+   "caption": "Start mirroring",
+   "aliases": [
+    "start_mirroring"
+   ],
+   "toolset": "screen",
+   "description": "Start screen mirroring; needed before screen_screenshot and any touch, button or typing. Needs iOS 27+, Developer Mode, the cable and an unlocked iPhone. driver 'mock' uses a pretend screen.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -578,7 +739,12 @@
    ]
   },
   {
-   "name": "stop_mirroring",
+   "name": "screen_stop",
+   "caption": "Stop mirroring",
+   "aliases": [
+    "stop_mirroring"
+   ],
+   "toolset": "screen",
    "description": "Stop screen mirroring.",
    "inputSchema": {
     "type": "object",
@@ -595,7 +761,12 @@
    ]
   },
   {
-   "name": "mirroring_status",
+   "name": "screen_status",
+   "caption": "Check mirroring",
+   "aliases": [
+    "mirroring_status"
+   ],
+   "toolset": "screen",
    "description": "Mirroring state, the screen's width and height in pixels, and rotation (degrees the phone is turned).",
    "inputSchema": {
     "type": "object",
@@ -611,8 +782,13 @@
    ]
   },
   {
-   "name": "screenshot",
-   "description": "See the iPhone's screen now (a PNG in the phone's native, portrait orientation). Positions for tap and the others are fractions of it: x = pixel x / width, y = pixel y / height.",
+   "name": "screen_screenshot",
+   "caption": "Take a screenshot",
+   "aliases": [
+    "screenshot"
+   ],
+   "toolset": "screen",
+   "description": "See the iPhone's screen now (a PNG in the phone's native, portrait orientation). The standalone app takes it without mirroring (iOS 17 or newer); the browser edition needs mirroring on. Positions for screen_tap and the others are fractions of it: x = pixel x / width, y = pixel y / height.",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -627,7 +803,12 @@
    ]
   },
   {
-   "name": "tap",
+   "name": "screen_tap",
+   "caption": "Tap the screen",
+   "aliases": [
+    "tap"
+   ],
+   "toolset": "screen",
    "description": "Tap a point. x and y are fractions of the screenshot (0,0 top left; 1,1 bottom right).",
    "inputSchema": {
     "type": "object",
@@ -660,7 +841,12 @@
    ]
   },
   {
-   "name": "long_press",
+   "name": "screen_long_press",
+   "caption": "Press and hold the screen",
+   "aliases": [
+    "long_press"
+   ],
+   "toolset": "screen",
    "description": "Touch and hold a point (context menus, moving icons). ms defaults to 800.",
    "inputSchema": {
     "type": "object",
@@ -698,7 +884,12 @@
    ]
   },
   {
-   "name": "swipe",
+   "name": "screen_swipe",
+   "caption": "Swipe on the screen",
+   "aliases": [
+    "swipe"
+   ],
+   "toolset": "screen",
    "description": "Drag a finger from (x1,y1) to (x2,y2) in ms milliseconds (default 300). To scroll down a list, swipe upwards.",
    "inputSchema": {
     "type": "object",
@@ -748,7 +939,12 @@
    ]
   },
   {
-   "name": "gesture",
+   "name": "screen_gesture",
+   "caption": "Gesture: {name}",
+   "aliases": [
+    "gesture"
+   ],
+   "toolset": "screen",
    "description": "A system gesture: home (Home Screen), app_switcher, control_centre, notification_centre or back (swipe in from the left edge).",
    "inputSchema": {
     "type": "object",
@@ -780,7 +976,12 @@
    ]
   },
   {
-   "name": "press_button",
+   "name": "screen_button",
+   "caption": "Press {name}",
+   "aliases": [
+    "press_button"
+   ],
+   "toolset": "screen",
    "description": "Press a hardware button: home, lock, volume-up, volume-down, mute or siri (held for Siri).",
    "inputSchema": {
     "type": "object",
@@ -813,8 +1014,13 @@
    ]
   },
   {
-   "name": "type_text",
-   "description": "Type text into the focused field (tap it first). US keyboard layout; up to 2000 characters; accents and emoji are skipped.",
+   "name": "screen_type",
+   "caption": "Type {text}",
+   "aliases": [
+    "type_text"
+   ],
+   "toolset": "screen",
+   "description": "Type text into the focused field (tap it first); up to 2000 characters. The standalone app pastes text with accents, emoji or other scripts through the iPhone's clipboard and then puts the clipboard back (a note says when it couldn't); the browser edition types the US keyboard layout only and skips those characters.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -839,7 +1045,12 @@
    ]
   },
   {
-   "name": "press_key",
+   "name": "screen_key",
+   "caption": "Press a key",
+   "aliases": [
+    "press_key"
+   ],
+   "toolset": "screen",
    "description": "Press one key by its HID usage, optionally with command (the ⌘ key): 40 Return, 41 Escape, 42 Backspace, 43 Tab, 44 Space, 79-82 arrows (right, left, down, up), 4-29 the letters a-z (4 = a, so command + 4 is Select All, 6 Copy, 25 Paste).",
    "inputSchema": {
     "type": "object",
@@ -869,7 +1080,12 @@
    ]
   },
   {
-   "name": "refresh_mirroring",
+   "name": "screen_refresh",
+   "caption": "Restart the picture",
+   "aliases": [
+    "refresh_mirroring"
+   ],
+   "toolset": "screen",
    "description": "Restart the picture if screenshots look frozen.",
    "inputSchema": {
     "type": "object",
@@ -888,7 +1104,233 @@
    ]
   },
   {
-   "name": "phone_performance",
+   "name": "ui_tree",
+   "caption": "Read the screen",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "full": {
+      "type": "boolean"
+     },
+     "all": {
+      "type": "boolean"
+     },
+     "offscreen": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/ui/tree"
+    ]
+   ]
+  },
+  {
+   "name": "ui_find",
+   "caption": "Look for {selector}",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Every element on the screen a selector matches, with where to touch it. Use it to check what a selector will hit before ui_tap.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     }
+    },
+    "required": [
+     "selector"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/find"
+    ]
+   ]
+  },
+  {
+   "name": "ui_tap",
+   "caption": "Tap {selector}",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Tap the element a selector names, then say what changed. Several matches or none is an error that lists the candidates, so nothing is tapped by guess. outcome: done (the tap went out; screen_changed and app_changed say what happened, and screen is the new reading), not_sent (nothing reached the phone: no such element, several, disabled, or mirroring off), unknown (an error while sending: read the screen before trying again, never repeat blindly). long_press_ms holds the finger instead. Needs screen mirroring on (iOS 27 or newer).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "long_press_ms": {
+      "type": "integer",
+      "minimum": 300,
+      "maximum": 5000
+     },
+     "read": {
+      "type": "boolean",
+      "description": "Answer the new screen (default true)."
+     }
+    },
+    "required": [
+     "selector"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/tap"
+    ]
+   ]
+  },
+  {
+   "name": "ui_type",
+   "caption": "Type {text}[ into {selector}]",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Type into a text field: the one selector names (tapped first), else the focused one. clear: true deletes what is there first; submit: true presses Return. Accents and emoji work (pasted through the clipboard, which is put back). Answers value: what the field shows afterwards; apps format, mask and correct text, so compare it with what you meant. Needs screen mirroring on.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "clear": {
+      "type": "boolean"
+     },
+     "submit": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/type"
+    ]
+   ]
+  },
+  {
+   "name": "ui_scroll",
+   "caption": "Scroll {direction}[ until {until} shows]",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Scroll once, or until the element until names is on screen (up to max swipes, 8 by default). direction is where the content goes: down shows what is below. within names the list to scroll when there are several. Stops early when the screen stops changing (at_end). Needs screen mirroring on.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "direction": {
+      "type": "string",
+      "enum": [
+       "down",
+       "up",
+       "left",
+       "right"
+      ]
+     },
+     "until": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "within": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "max": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30
+     }
+    },
+    "required": [
+     "direction"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/scroll"
+    ]
+   ]
+  },
+  {
+   "name": "ui_wait_for",
+   "caption": "Wait for {selector}",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Wait until an element appears (gone: true: until it disappears), for loading screens and animations. Each look takes about a second; timeout_ms is 10000 by default, 30000 at most. Answers met: true or false.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "gone": {
+      "type": "boolean"
+     },
+     "timeout_ms": {
+      "type": "integer",
+      "minimum": 500,
+      "maximum": 30000
+     }
+    },
+    "required": [
+     "selector"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/wait_for"
+    ]
+   ]
+  },
+  {
+   "name": "device_performance",
+   "caption": "Read the iPhone's performance",
+   "aliases": [
+    "phone_performance"
+   ],
+   "toolset": "device",
    "description": "The iPhone's CPU (% of all cores), memory in use and total (bytes), GPU (%), its frame rate, battery level, charging and battery temperature (°C), while mirroring. Null until measured: the first call starts measuring, so ask again after a few seconds.",
    "inputSchema": {
     "type": "object",
@@ -904,7 +1346,158 @@
    ]
   },
   {
+   "name": "device_clipboard_read",
+   "caption": "Read the iPhone's clipboard",
+   "toolset": "device",
+   "editions": [
+    "standalone"
+   ],
+   "description": "What the iPhone's clipboard holds: text, a picture (shown to you), empty, or app_content (something copied in an app, such as rich text, which is left unread because reading it can stall the phone's clipboard).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/clipboard?image=1"
+    ]
+   ]
+  },
+  {
+   "name": "device_clipboard_write",
+   "caption": "Put {text|an image} on the iPhone's clipboard",
+   "toolset": "device",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Put text on the iPhone's clipboard, ready to paste. Replaces what it held.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/clipboard"
+    ]
+   ]
+  },
+  {
+   "name": "apps_list",
+   "caption": "List the apps",
+   "toolset": "apps",
+   "editions": [
+    "standalone"
+   ],
+   "description": "The apps installed on the iPhone: bundle_id, name, version and kind (system = Apple's, user = from the App Store, developer = installed for development). all: true adds hidden system apps.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "all": {
+      "type": "boolean",
+      "description": "Include hidden system apps."
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/apps"
+    ]
+   ]
+  },
+  {
+   "name": "apps_launch",
+   "caption": "Open {app}",
+   "toolset": "apps",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Open an app on the iPhone, by bundle id (com.apple.Preferences) or by the name on the Home Screen (Settings). The phone must be unlocked. Brings it to the front if it is already running; restart: true closes it first. arguments and environment are passed to the new process (and restart it). Answers the bundle_id and process id.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Bundle id or app name."
+     },
+     "restart": {
+      "type": "boolean"
+     },
+     "arguments": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Launch arguments."
+     },
+     "environment": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Environment variables."
+     }
+    },
+    "required": [
+     "app"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/apps/launch"
+    ]
+   ]
+  },
+  {
+   "name": "apps_terminate",
+   "caption": "Close {app}",
+   "toolset": "apps",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Close (force quit) an app on the iPhone, by bundle id or name. Answers whether it was running.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Bundle id or app name."
+     }
+    },
+    "required": [
+     "app"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/apps/terminate"
+    ]
+   ]
+  },
+  {
    "name": "wait",
+   "caption": "Wait {ms|1000} ms",
+   "toolset": "core",
    "description": "Wait ms milliseconds (up to 10000), for example for an app to open before the next screenshot.",
    "inputSchema": {
     "type": "object",

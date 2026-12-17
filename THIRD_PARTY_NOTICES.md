@@ -27,6 +27,7 @@ The AI app logos in the README (`docs/logos/`) are from [LobeHub Icons](https://
 | Component | Use | Licence |
 |---|---|---|
 | [idevice](https://github.com/jkcoxson/idevice), [jktcp](https://crates.io/crates/jktcp) | iPhone communication (usbmuxd, lockdown, CoreDevice tunnel, DVT, screen streaming and touch input) | MIT |
+| [iphone-cli](https://github.com/HyunSeob/iphone-cli) (Copyright (c) 2026 HyunSeob) | Adapted code: reading the screen's elements from the iPhone's accessibility service, selectors, and its test recordings of a Calculator screen; methods: when the clipboard can be read and put back after typing, and the setup checks | MIT, full text in [docs/licenses/iphone-cli.txt](docs/licenses/iphone-cli.txt) |
 | [Fraunhofer FDK AAC](https://github.com/mstorsjo/fdk-aac) through [fdk-aac-rs](https://github.com/haileys/fdk-aac-rs) | Plays the iPhone's sound while mirroring (AAC-ELD decoding) | FDK AAC licence, full text in [docs/licenses/fdk-aac.txt](docs/licenses/fdk-aac.txt) (the Rust bindings are MIT). Included unmodified; its complete source code is available free of charge from [crates.io](https://crates.io/crates/fdk-aac-sys/0.5.0) and [GitHub](https://github.com/mstorsjo/fdk-aac). The licence grants no patent rights |
 | [wry](https://github.com/tauri-apps/wry), [tao](https://github.com/tauri-apps/tao) | Native window and Microsoft WebView2 | Apache-2.0 OR MIT |
 | [rfd](https://github.com/PolyMeilex/rfd) | The folder picker (Settings › Mirroring › Browse) | MIT |

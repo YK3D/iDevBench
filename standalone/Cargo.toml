@@ -61,6 +61,7 @@ idevice = { version = "=0.1.68", default-features = false, features = [
 ] }
 uuid = "1"
 base64 = "0.22"
+unicode-normalization = "0.1"
 tower = { version = "0.5", features = ["util"] }
 tao = { version = "0.34", optional = true }
 wry = { version = "0.53", optional = true }

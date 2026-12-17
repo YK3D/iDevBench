@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .base import DeviceDriver, DeviceError, DeviceInfo
+from .base import RECONNECTING, DeviceDriver, DeviceError, DeviceInfo
 
 
 # The pretend phones always report this iOS version (the current major release).
@@ -22,6 +22,13 @@ class MockDriver(DeviceDriver):
         super().__init__()
         self.location: Optional[tuple[float, float]] = None
         self.history: list[tuple[float, float]] = []
+        # Test switch: the pretend phone dropped out and is being reached again, as a real one does
+        # when its cable is pulled. Locations are refused with RECONNECTING until it is turned off.
+        self.down = False
+
+    @property
+    def reconnecting(self) -> bool:
+        return self.info is not None and self.down
 
     async def list_devices(self) -> list[dict]:
         return [{"udid": udid, "name": name, "ios_version": SIMULATED_IOS, "connection": "Simulated", "connections": ["Simulated"]}
@@ -39,18 +46,25 @@ class MockDriver(DeviceDriver):
             connection="Simulated",
             transport="In-memory (nothing is sent to a phone)",
         )
+        self.down = False
         return self.info
 
     async def disconnect(self) -> None:
         self.info = None
 
     async def set_location(self, lat: float, lon: float) -> None:
+        if self.info is None:
+            raise DeviceError("Not connected")
+        if self.down:
+            raise DeviceError(RECONNECTING)
         self.location = (lat, lon)
         self.history.append((lat, lon))
         if len(self.history) > 10_000:
             del self.history[:5_000]
 
     async def clear_location(self) -> None:
+        if self.down:
+            raise DeviceError(RECONNECTING)
         self.location = None
 
     async def reveal_developer_mode(self, udid: Optional[str] = None) -> str:

@@ -1,8 +1,10 @@
 //! Ways this app can move a device's location: a real iPhone (idevice) or a simulator.
 
+pub mod doctor;
 pub mod idev;
 pub mod mirror;
 pub mod mock;
+pub mod services;
 
 use serde::Serialize;
 
@@ -61,6 +63,9 @@ impl Via {
     }
 }
 
+/// A location sent while the iPhone is being reached again after a drop gets this answer at once.
+pub const RECONNECTING: &str = "The iPhone is reconnecting, so the location wasn't sent. Try again in a moment.";
+
 /// Up to this many extra iPhones can follow the main one.
 pub const MAX_MIRRORS: usize = 8;
 
@@ -106,12 +111,27 @@ pub async fn connect_mirror(kind: DriverKind, udid: String, via: Via) -> Result<
 impl DeviceManager {
     pub fn info(&self) -> Option<DeviceInfo> {
         match self.kind {
-            DriverKind::Idevice => self.idev.info.clone(),
+            DriverKind::Idevice => self.idev.current(),
             DriverKind::Mock => self.mock.info.clone(),
         }
     }
     pub fn connected(&self) -> bool {
         self.info().is_some()
+    }
+    /// True while the main phone dropped out and the app is reaching it again. It stays connected
+    /// meanwhile, and locations are refused at once with [`RECONNECTING`].
+    pub fn reconnecting(&self) -> bool {
+        match self.kind {
+            DriverKind::Idevice => self.idev.reconnecting(),
+            DriverKind::Mock => self.mock.info.is_some() && self.mock.down,
+        }
+    }
+    /// The main phone as `/api/status` shows it: its details and `state` ("ok" or "reconnecting").
+    pub fn device_json(&self) -> serde_json::Value {
+        let Some(info) = self.info() else { return serde_json::Value::Null };
+        let mut v = serde_json::to_value(info).unwrap_or_default();
+        v["state"] = serde_json::json!(if self.reconnecting() { "reconnecting" } else { "ok" });
+        v
     }
     pub async fn list_devices(&self, kind: DriverKind) -> Result<Vec<serde_json::Value>, String> {
         match kind {

@@ -23,21 +23,55 @@ use idevice::{
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
     IdeviceError,
 };
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 const LABEL: &str = "location-spoofer";
 const DDI_BASE: &str = "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/main";
+const DVT_TRANSPORT: &str = "DVT over userspace tunnel (no admin)";
+const LEGACY_TRANSPORT: &str = "Lockdown simulatelocation";
+/// How long one location command may take before the phone counts as gone.
+const COMMAND_LIMIT: Duration = Duration::from_secs(10);
+
+type Reply = oneshot::Sender<Result<(), String>>;
 
 enum Cmd {
-    Set(f64, f64, oneshot::Sender<Result<(), String>>),
-    Clear(oneshot::Sender<Result<(), String>>),
+    Set(f64, f64, Reply),
+    Clear(Reply),
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Set(f64, f64),
+    Clear,
+}
+
+impl Cmd {
+    fn split(self) -> (Op, Reply) {
+        match self {
+            Cmd::Set(lat, lon, r) => (Op::Set(lat, lon), r),
+            Cmd::Clear(r) => (Op::Clear, r),
+        }
+    }
+}
+
+/// What the driver and its session thread share about the connection.
+#[derive(Default)]
+struct Link {
+    /// since when the phone has been away, while the session reaches it again
+    lost: Option<tokio::time::Instant>,
+    /// why the session ended for good (the phone didn't come back in time, or refused commands)
+    ended: Option<String>,
+    /// how the phone is reached now, when it came back another way (USB or Wi-Fi)
+    connection: Option<String>,
 }
 
 #[derive(Default)]
 pub struct IdeviceDriver {
     pub info: Option<DeviceInfo>,
     tx: Option<mpsc::Sender<Cmd>>,
+    link: Arc<Mutex<Link>>,
 }
 
 pub fn friendly(e: &IdeviceError) -> String {
@@ -59,7 +93,7 @@ fn addr() -> UsbmuxdAddr {
     UsbmuxdAddr::from_env_var().unwrap_or_else(|_| UsbmuxdAddr::default())
 }
 
-async fn usbmux() -> Result<UsbmuxdConnection, String> {
+pub(crate) async fn usbmux() -> Result<UsbmuxdConnection, String> {
     addr().connect(1).await.map_err(|e| friendly(&e))
 }
 
@@ -253,29 +287,12 @@ impl IdeviceDriver {
 
         let (tx, rx) = mpsc::channel::<Cmd>(32);
         let (ready_tx, ready_rx) = oneshot::channel::<Result<String, String>>();
-        let modern = major(&version) >= 17;
-        // Each phone session runs on its own thread with a single-threaded runtime: the idevice
-        // RSD/DVT futures are not Send, and this keeps device I/O off the UI/HTTP threads.
-        // The session ends when `tx` is dropped (disconnect) or the phone stops answering.
-        std::thread::Builder::new()
-            .name("iphone-session".into())
-            .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(rt) => rt,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(format!("Could not start the device thread: {e}")));
-                        return;
-                    }
-                };
-                rt.block_on(async move {
-                    if modern {
-                        session_dvt(provider, rx, ready_tx).await;
-                    } else {
-                        session_legacy(provider, rx, ready_tx).await;
-                    }
-                });
-            })
-            .map_err(|e| format!("Could not start the device thread: {e}"))?;
+        let link = Arc::new(Mutex::new(Link::default()));
+        let phone = Real {
+            target: Target { udid: real_udid.clone(), via, modern: major(&version) >= 17, version: version.clone(), chip },
+            provider: Ok(provider),
+        };
+        spawn_session(phone, rx, ready_tx, link.clone(), crate::screen::retry_after)?;
         let transport = match tokio::time::timeout(Duration::from_secs(60), ready_rx).await {
             Ok(Ok(Ok(t))) => t,
             Ok(Ok(Err(e))) => return Err(e),
@@ -291,6 +308,7 @@ impl IdeviceDriver {
             notes,
         };
         self.tx = Some(tx);
+        self.link = link;
         self.info = Some(info.clone());
         Ok(info)
     }
@@ -298,26 +316,57 @@ impl IdeviceDriver {
     pub async fn disconnect(&mut self) {
         self.tx = None; // the session thread sees the closed channel and exits
         self.info = None;
+        self.link = Arc::default();
     }
 
-    async fn send(&mut self, make: impl FnOnce(oneshot::Sender<Result<(), String>>) -> Cmd) -> Result<(), String> {
-        let tx = self.tx.as_ref().ok_or("Not connected")?.clone();
-        let (rtx, rrx) = oneshot::channel();
-        if tx.send(make(rtx)).await.is_err() {
+    /// The connected phone, as it is reached now; None once the session ended for good.
+    pub fn current(&self) -> Option<DeviceInfo> {
+        let l = self.link.lock().unwrap();
+        if l.ended.is_some() {
+            return None;
+        }
+        let mut info = self.info.clone()?;
+        if let Some(c) = &l.connection {
+            info.connection = c.clone();
+        }
+        Some(info)
+    }
+
+    /// True while the phone dropped out and the session is reaching it again.
+    pub fn reconnecting(&self) -> bool {
+        self.info.is_some() && self.link.lock().unwrap().lost.is_some()
+    }
+
+    fn ended(&self) -> Option<String> {
+        self.link.lock().unwrap().ended.clone()
+    }
+
+    async fn send(&mut self, make: impl FnOnce(Reply) -> Cmd) -> Result<(), String> {
+        if let Some(why) = self.ended() {
             self.disconnect().await;
-            return Err("Lost the connection to the iPhone. Connect again.".into());
+            return Err(why);
         }
-        match tokio::time::timeout(Duration::from_secs(20), rrx).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(e))) => {
-                self.disconnect().await;
-                Err(format!("Lost the connection to the iPhone: {e}"))
-            }
-            _ => {
-                self.disconnect().await;
-                Err("The iPhone stopped answering. Connect again.".into())
-            }
+        let tx = self.tx.as_ref().ok_or("Not connected")?.clone();
+        if self.reconnecting() {
+            return Err(super::RECONNECTING.into()); // answered at once: the player waits and sends again
         }
+        let (rtx, rrx) = oneshot::channel();
+        let failed = if tx.send(make(rtx)).await.is_err() {
+            "Lost the connection to the iPhone. Connect again.".to_string()
+        } else {
+            match tokio::time::timeout(Duration::from_secs(20), rrx).await {
+                Ok(Ok(Ok(()))) => return Ok(()),
+                Ok(Ok(Err(e))) => format!("Lost the connection to the iPhone: {e}"),
+                Ok(Err(_)) => "Lost the connection to the iPhone. Connect again.".to_string(),
+                Err(_) => "The iPhone stopped answering. Connect again.".to_string(),
+            }
+        };
+        if self.reconnecting() {
+            return Err(super::RECONNECTING.into());
+        }
+        let why = self.ended().unwrap_or(failed);
+        self.disconnect().await;
+        Err(why)
     }
 
     pub async fn set_location(&mut self, lat: f64, lon: f64) -> Result<(), String> {
@@ -329,10 +378,231 @@ impl IdeviceDriver {
     }
 }
 
-/// iOS 17+: tunnel + DVT. Owns every connection for the life of the session.
-async fn session_dvt(provider: UsbmuxdProvider, mut rx: mpsc::Receiver<Cmd>, ready: oneshot::Sender<Result<String, String>>) {
+/// What the session needs to find the phone again after it drops out.
+struct Target {
+    udid: String,
+    via: super::Via,
+    modern: bool,
+    version: String,
+    chip: Option<u64>,
+}
+
+/// Why serving the phone stopped.
+enum Stop {
+    /// the driver let go (disconnect, or another connection)
+    Closed,
+    /// the location service couldn't be opened
+    Open(String),
+    /// the phone stopped answering; with the command that found out, if one did
+    Lost(String, Option<Reply>),
+}
+
+/// A phone the session serves and finds again: the real one, or a stand-in in tests.
+trait Phone {
+    /// Opens the location service and serves the driver's commands until the phone is lost or the
+    /// driver lets go. A position in `last` is sent first, so the phone returns to where it was;
+    /// `opened` runs after that. `worked` turns true once the phone took a command.
+    async fn serve(
+        &mut self,
+        rx: &mut mpsc::Receiver<Cmd>,
+        last: &mut Option<(f64, f64)>,
+        opened: &mut dyn FnMut(&str),
+        worked: &mut bool,
+    ) -> Stop;
+    /// Finds the phone again after it was lost. Returns how it is reached now (USB or Wi-Fi).
+    async fn reach(&mut self) -> Result<String, String>;
+}
+
+type Retry = fn(u32, Duration) -> Option<Duration>;
+
+/// Runs the phone's session on its own thread with a single-threaded runtime: the idevice RSD/DVT
+/// futures are not Send, and this keeps device I/O off the UI/HTTP threads. The session ends when
+/// the driver drops its sender, or when the phone doesn't come back in time.
+fn spawn_session<P: Phone + Send + 'static>(
+    phone: P,
+    rx: mpsc::Receiver<Cmd>,
+    ready: oneshot::Sender<Result<String, String>>,
+    link: Arc<Mutex<Link>>,
+    retry: Retry,
+) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("iphone-session".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready.send(Err(format!("Could not start the device thread: {e}")));
+                    return;
+                }
+            };
+            rt.block_on(session(phone, rx, ready, link, retry));
+        })
+        .map(|_| ())
+        .map_err(|e| format!("Could not start the device thread: {e}"))
+}
+
+/// Serves the phone. When it drops out (cable pulled, Wi-Fi gone, phone restarted), the session
+/// keeps the driver's place: it reaches the phone again with `retry`'s waits, puts it back at the
+/// last position and carries on. Commands meanwhile are answered at once with
+/// [`super::RECONNECTING`]. When the phone doesn't come back in time, the session ends and
+/// `link.ended` says why.
+async fn session<P: Phone>(
+    mut phone: P,
+    mut rx: mpsc::Receiver<Cmd>,
+    ready: oneshot::Sender<Result<String, String>>,
+    link: Arc<Mutex<Link>>,
+    retry: Retry,
+) {
+    let mut ready = Some(ready);
+    let mut last: Option<(f64, f64)> = None;
+    // since when the phone has been away, and how many times the session tried to reach it
+    let mut away: Option<(tokio::time::Instant, u32)> = None;
+    loop {
+        let mut worked = false;
+        let stop = {
+            let mut opened = |transport: &str| {
+                if let Some(r) = ready.take() {
+                    let _ = r.send(Ok(transport.to_string()));
+                }
+                link.lock().unwrap().lost = None;
+            };
+            phone.serve(&mut rx, &mut last, &mut opened, &mut worked).await
+        };
+        if worked {
+            away = None; // it was back: a new drop gets the full time again
+        }
+        let (why, reply) = match stop {
+            Stop::Closed => return,
+            Stop::Open(e) => match ready.take() {
+                Some(r) => {
+                    let _ = r.send(Err(e)); // the first connection fails as it always did
+                    return;
+                }
+                None => (e, None),
+            },
+            Stop::Lost(e, reply) => (e, reply),
+        };
+        let (since, tries) = away.get_or_insert((tokio::time::Instant::now(), 0));
+        *tries += 1;
+        let wait = retry(*tries, since.elapsed());
+        {
+            let mut l = link.lock().unwrap();
+            match wait {
+                Some(_) => {
+                    l.lost.get_or_insert(*since);
+                }
+                None => {
+                    l.lost = None;
+                    l.ended = Some(format!(
+                        "Lost the iPhone and couldn't reconnect within {} minutes ({why}). Plug it in, unlock it and connect again.",
+                        crate::screen::RECONNECT_FOR.as_secs() / 60
+                    ));
+                }
+            }
+        }
+        // answered only now, so the driver already reads what happens next
+        if let Some(r) = reply {
+            let _ = r.send(Err(why));
+        }
+        let Some(wait) = wait else { return };
+        if !wait_out(&mut rx, wait).await {
+            return;
+        }
+        if let Ok(c) = phone.reach().await {
+            link.lock().unwrap().connection = Some(c);
+        }
+    }
+}
+
+/// Waits while the phone is away, answering commands at once. False when the driver let go.
+async fn wait_out(rx: &mut mpsc::Receiver<Cmd>, wait: Duration) -> bool {
+    let until = tokio::time::sleep(wait);
+    tokio::pin!(until);
+    loop {
+        tokio::select! {
+            _ = &mut until => return true,
+            cmd = rx.recv() => match cmd {
+                None => return false,
+                Some(cmd) => { let _ = cmd.split().1.send(Err(super::RECONNECTING.into())); }
+            }
+        }
+    }
+}
+
+/// Gives up on one command after [`COMMAND_LIMIT`].
+async fn limit(f: impl std::future::Future<Output = Result<(), IdeviceError>>) -> Result<(), String> {
+    match tokio::time::timeout(COMMAND_LIMIT, f).await {
+        Ok(r) => r.map_err(|e| friendly(&e)),
+        Err(_) => Err("The iPhone stopped answering.".into()),
+    }
+}
+
+/// Records how one command went and answers it, unless the phone was lost (the session answers
+/// that one once it knows what happens next). Returns why serving stops, if it does.
+fn settle(op: Op, res: Result<(), String>, reply: Reply, last: &mut Option<(f64, f64)>, worked: &mut bool) -> Option<Stop> {
+    match res {
+        Ok(()) => {
+            if let Op::Set(lat, lon) = op {
+                *last = Some((lat, lon));
+            }
+            *worked = true;
+            let _ = reply.send(Ok(()));
+            None
+        }
+        Err(e) => Some(Stop::Lost(e, Some(reply))),
+    }
+}
+
+/// The real phone.
+struct Real {
+    target: Target,
+    provider: Result<UsbmuxdProvider, String>,
+}
+
+impl Phone for Real {
+    async fn serve(
+        &mut self,
+        rx: &mut mpsc::Receiver<Cmd>,
+        last: &mut Option<(f64, f64)>,
+        opened: &mut dyn FnMut(&str),
+        worked: &mut bool,
+    ) -> Stop {
+        let provider = match &self.provider {
+            Ok(p) => p,
+            Err(e) => return Stop::Open(e.clone()),
+        };
+        if self.target.modern {
+            serve_dvt(provider, rx, last, opened, worked).await
+        } else {
+            serve_legacy(provider, rx, last, opened, worked).await
+        }
+    }
+
+    async fn reach(&mut self) -> Result<String, String> {
+        let (provider, connection) = match find_device(Some(&self.target.udid), self.target.via).await {
+            Ok(x) => x,
+            Err(e) => {
+                self.provider = Err(e.clone());
+                return Err(e);
+            }
+        };
+        // A restart unmounts the Developer Disk Image; this is quick when it is still there.
+        let _ = ensure_ddi(&provider, &self.target.version, self.target.chip).await;
+        self.provider = Ok(provider);
+        Ok(connection)
+    }
+}
+
+/// iOS 17+: tunnel + DVT. Owns every connection while the phone is reachable.
+async fn serve_dvt(
+    provider: &UsbmuxdProvider,
+    rx: &mut mpsc::Receiver<Cmd>,
+    last: &mut Option<(f64, f64)>,
+    opened: &mut dyn FnMut(&str),
+    worked: &mut bool,
+) -> Stop {
     let setup = async {
-        let proxy = CoreDeviceProxy::connect(&provider).await?;
+        let proxy = CoreDeviceProxy::connect(provider).await?;
         let rsd_port = proxy.tunnel_info().server_rsd_port;
         let adapter = proxy.create_software_tunnel()?;
         let mut adapter = adapter.to_async_handle();
@@ -344,54 +614,54 @@ async fn session_dvt(provider: UsbmuxdProvider, mut rx: mpsc::Receiver<Cmd>, rea
     let (adapter, mut rs) = match setup.await {
         Ok(x) => x,
         Err(e) => {
-            let _ = ready.send(Err(match e {
+            return Stop::Open(match e {
                 IdeviceError::Socket(_) | IdeviceError::NotFound => format!(
                     "Could not open the iOS 17+ developer tunnel ({}). iOS 17.0–17.3 is not supported by this version; \
                      update the iPhone or use the browser version.",
                     friendly(&e)
                 ),
                 other => friendly(&other),
-            }));
-            return;
+            })
         }
     };
     let _keep_adapter_alive = adapter;
     if let Err(e) = rs.read_message(0).await {
-        let _ = ready.send(Err(friendly(&e)));
-        return;
+        return Stop::Open(friendly(&e));
     }
     let mut ls = match LocationSimulationClient::new(&mut rs).await {
         Ok(c) => c,
-        Err(e) => {
-            let _ = ready.send(Err(format!("{} (is the Developer Disk Image mounted?)", friendly(&e))));
-            return;
-        }
+        Err(e) => return Stop::Open(format!("{} (is the Developer Disk Image mounted?)", friendly(&e))),
     };
-    let _ = ready.send(Ok("DVT over userspace tunnel (no admin)".into()));
-    let mut last: Option<(f64, f64)> = None;
+    if let Some((lat, lon)) = *last {
+        // back after a drop: the phone went to its real location when the connection closed
+        if let Err(e) = limit(ls.set(lat, lon)).await {
+            return Stop::Lost(e, None);
+        }
+        *worked = true;
+    }
+    opened(DVT_TRANSPORT);
     loop {
         tokio::select! {
-            cmd = rx.recv() => match cmd {
-                None => break,
-                Some(Cmd::Set(lat, lon, r)) => {
-                    let res = ls.set(lat, lon).await.map_err(|e| friendly(&e));
-                    if res.is_ok() { last = Some((lat, lon)); }
-                    let failed = res.is_err();
-                    let _ = r.send(res);
-                    if failed { break; }
+            cmd = rx.recv() => {
+                let Some(cmd) = cmd else { return Stop::Closed };
+                let (op, reply) = cmd.split();
+                let res = match op {
+                    Op::Set(lat, lon) => limit(ls.set(lat, lon)).await,
+                    Op::Clear => {
+                        *last = None; // never put back a position the person cleared
+                        limit(ls.clear()).await
+                    }
+                };
+                if let Some(stop) = settle(op, res, reply, last, worked) {
+                    return stop;
                 }
-                Some(Cmd::Clear(r)) => {
-                    last = None;
-                    let res = ls.clear().await.map_err(|e| friendly(&e));
-                    let failed = res.is_err();
-                    let _ = r.send(res);
-                    if failed { break; }
-                }
-            },
+            }
             // Re-send the last position now and then, so the simulated fix stays fresh.
             _ = tokio::time::sleep(Duration::from_secs(4)) => {
-                if let Some((lat, lon)) = last {
-                    if ls.set(lat, lon).await.is_err() { break; }
+                if let Some((lat, lon)) = *last {
+                    if let Err(e) = limit(ls.set(lat, lon)).await {
+                        return Stop::Lost(e, None);
+                    }
                 }
             }
         }
@@ -399,34 +669,45 @@ async fn session_dvt(provider: UsbmuxdProvider, mut rx: mpsc::Receiver<Cmd>, rea
 }
 
 /// iOS 16 and older: one lockdown service connection per command.
-async fn session_legacy(provider: UsbmuxdProvider, mut rx: mpsc::Receiver<Cmd>, ready: oneshot::Sender<Result<String, String>>) {
-    if let Err(e) = LocationSimulationService::connect(&provider).await {
-        let _ = ready.send(Err(format!("{} (is the Developer Disk Image mounted?)", friendly(&e))));
-        return;
+async fn serve_legacy(
+    provider: &UsbmuxdProvider,
+    rx: &mut mpsc::Receiver<Cmd>,
+    last: &mut Option<(f64, f64)>,
+    opened: &mut dyn FnMut(&str),
+    worked: &mut bool,
+) -> Stop {
+    let set = |lat: f64, lon: f64| async move {
+        let mut s = LocationSimulationService::connect(provider).await?;
+        s.set(&lat.to_string(), &lon.to_string()).await
+    };
+    if let Err(e) = LocationSimulationService::connect(provider).await {
+        return Stop::Open(format!("{} (is the Developer Disk Image mounted?)", friendly(&e)));
     }
-    let _ = ready.send(Ok("Lockdown simulatelocation".into()));
+    if let Some((lat, lon)) = *last {
+        if let Err(e) = limit(set(lat, lon)).await {
+            return Stop::Lost(e, None);
+        }
+        *worked = true;
+    }
+    opened(LEGACY_TRANSPORT);
     while let Some(cmd) = rx.recv().await {
-        match cmd {
-            Cmd::Set(lat, lon, r) => {
-                let res = async {
-                    let mut s = LocationSimulationService::connect(&provider).await?;
-                    s.set(&lat.to_string(), &lon.to_string()).await
-                }
-                .await
-                .map_err(|e| friendly(&e));
-                let _ = r.send(res);
-            }
-            Cmd::Clear(r) => {
-                let res = async {
-                    let mut s = LocationSimulationService::connect(&provider).await?;
+        let (op, reply) = cmd.split();
+        let res = match op {
+            Op::Set(lat, lon) => limit(set(lat, lon)).await,
+            Op::Clear => {
+                *last = None;
+                limit(async {
+                    let mut s = LocationSimulationService::connect(provider).await?;
                     s.clear().await
-                }
+                })
                 .await
-                .map_err(|e| friendly(&e));
-                let _ = r.send(res);
             }
+        };
+        if let Some(stop) = settle(op, res, reply, last, worked) {
+            return stop;
         }
     }
+    Stop::Closed
 }
 
 /// Turns on the phone's "Show this iPhone when on Wi-Fi" setting (Wi-Fi sync), over the cable, so
@@ -457,10 +738,157 @@ pub async fn reveal_developer_mode(udid: Option<String>) -> Result<String, Strin
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+
     #[test]
     fn uuid_format() {
         let u = super::random_uuid();
         assert_eq!(u.len(), 36);
         assert_eq!(&u[14..15], "4");
+    }
+
+    /// A phone whose cable a test can pull (`down`) and plug back in.
+    #[derive(Clone, Default)]
+    struct Fake {
+        down: Arc<AtomicBool>,
+        opens: Arc<AtomicU32>,
+        got: Arc<Mutex<Vec<(f64, f64)>>>,
+        /// dropped with the session, so a test can see the session thread end
+        alive: Arc<()>,
+    }
+
+    impl Phone for Fake {
+        async fn serve(
+            &mut self,
+            rx: &mut mpsc::Receiver<Cmd>,
+            last: &mut Option<(f64, f64)>,
+            opened: &mut dyn FnMut(&str),
+            worked: &mut bool,
+        ) -> Stop {
+            if self.down.load(SeqCst) {
+                return Stop::Open("No iPhone found.".into());
+            }
+            self.opens.fetch_add(1, SeqCst);
+            if let Some(p) = *last {
+                self.got.lock().unwrap().push(p);
+                *worked = true;
+            }
+            opened("fake");
+            while let Some(cmd) = rx.recv().await {
+                let (op, reply) = cmd.split();
+                if matches!(op, Op::Clear) {
+                    *last = None;
+                }
+                let res = if self.down.load(SeqCst) {
+                    Err("The cable was pulled.".to_string())
+                } else {
+                    if let Op::Set(lat, lon) = op {
+                        self.got.lock().unwrap().push((lat, lon));
+                    }
+                    Ok(())
+                };
+                if let Some(stop) = settle(op, res, reply, last, worked) {
+                    return stop;
+                }
+            }
+            Stop::Closed
+        }
+        async fn reach(&mut self) -> Result<String, String> {
+            if self.down.load(SeqCst) { Err("No iPhone found.".into()) } else { Ok("Wi-Fi".into()) }
+        }
+    }
+
+    /// Short waits; gives up after 3 s.
+    fn quick(_: u32, lost_for: Duration) -> Option<Duration> {
+        (lost_for < Duration::from_secs(3)).then_some(Duration::from_millis(20))
+    }
+    /// Short waits; gives up after 0.2 s.
+    fn brief(_: u32, lost_for: Duration) -> Option<Duration> {
+        (lost_for < Duration::from_millis(200)).then_some(Duration::from_millis(20))
+    }
+
+    async fn start(fake: &Fake, retry: Retry) -> Result<IdeviceDriver, String> {
+        let (tx, rx) = mpsc::channel(32);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let link = Arc::new(Mutex::new(Link::default()));
+        spawn_session(fake.clone(), rx, ready_tx, link.clone(), retry)?;
+        let transport = ready_rx.await.map_err(|e| e.to_string())??;
+        let info = DeviceInfo { udid: "FAKE".into(), connection: "USB".into(), transport, ..Default::default() };
+        Ok(IdeviceDriver { info: Some(info), tx: Some(tx), link })
+    }
+
+    async fn until(f: impl Fn() -> bool) -> bool {
+        for _ in 0..250 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_dropped_iphone_is_reached_again_and_put_back_where_it_was() {
+        let fake = Fake::default();
+        let mut d = start(&fake, quick).await.unwrap();
+        d.set_location(1.0, 2.0).await.unwrap();
+        fake.down.store(true, SeqCst); // the cable is pulled
+        assert_eq!(d.set_location(3.0, 4.0).await.unwrap_err(), crate::device::RECONNECTING);
+        assert!(d.reconnecting());
+        assert_eq!(d.current().unwrap().connection, "USB", "still connected while it reconnects");
+        assert_eq!(d.set_location(5.0, 6.0).await.unwrap_err(), crate::device::RECONNECTING, "refused at once");
+        tokio::time::sleep(Duration::from_millis(100)).await; // a few tries while it's away
+        fake.down.store(false, SeqCst); // and plugged back in
+        assert!(until(|| !d.reconnecting()).await);
+        assert_eq!(fake.opens.load(SeqCst), 2);
+        assert_eq!(*fake.got.lock().unwrap(), vec![(1.0, 2.0), (1.0, 2.0)], "back at the last position it took");
+        assert_eq!(d.current().unwrap().connection, "Wi-Fi", "it came back another way");
+        d.set_location(7.0, 8.0).await.unwrap();
+        assert_eq!(fake.got.lock().unwrap().last(), Some(&(7.0, 8.0)));
+        // a position the person cleared isn't put back after the next drop
+        d.clear_location().await.unwrap();
+        fake.down.store(true, SeqCst);
+        assert_eq!(d.set_location(9.0, 9.0).await.unwrap_err(), crate::device::RECONNECTING);
+        fake.down.store(false, SeqCst);
+        assert!(until(|| !d.reconnecting()).await);
+        assert_eq!(fake.got.lock().unwrap().last(), Some(&(7.0, 8.0)), "nothing sent on the way back");
+        assert!(d.current().is_some());
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_the_iphone_stays_away() {
+        let fake = Fake::default();
+        let mut d = start(&fake, brief).await.unwrap();
+        d.set_location(1.0, 2.0).await.unwrap();
+        fake.down.store(true, SeqCst);
+        assert_eq!(d.set_location(3.0, 4.0).await.unwrap_err(), crate::device::RECONNECTING);
+        assert!(until(|| d.current().is_none()).await, "no longer shown as connected");
+        assert!(!d.reconnecting());
+        let e = d.set_location(3.0, 4.0).await.unwrap_err();
+        assert!(e.contains("couldn't reconnect") && e.contains("No iPhone found"), "{e}");
+        assert!(d.info.is_none() && d.tx.is_none());
+        assert_eq!(d.set_location(3.0, 4.0).await.unwrap_err(), "Not connected");
+        assert!(until(|| Arc::strong_count(&fake.alive) == 1).await, "the session thread ended");
+    }
+
+    #[tokio::test]
+    async fn disconnecting_while_it_reconnects_ends_the_session() {
+        let fake = Fake::default();
+        let mut d = start(&fake, quick).await.unwrap();
+        d.set_location(1.0, 2.0).await.unwrap();
+        fake.down.store(true, SeqCst);
+        assert!(d.set_location(3.0, 4.0).await.is_err());
+        d.disconnect().await;
+        assert!(until(|| Arc::strong_count(&fake.alive) == 1).await, "the session thread ended");
+        assert!(!d.reconnecting() && d.current().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_first_connection_that_fails_says_why() {
+        let fake = Fake::default();
+        fake.down.store(true, SeqCst);
+        assert_eq!(start(&fake, quick).await.err().unwrap(), "No iPhone found.");
+        assert!(until(|| Arc::strong_count(&fake.alive) == 1).await);
     }
 }

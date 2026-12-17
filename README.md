@@ -100,7 +100,7 @@ Both update themselves. Copies installed under the old names (`LocationSpooferSt
 
 ## AI agents
 
-Let an AI agent use your iPhone while iDevBench is open: it can see the screen, tap and type, set the location and drive routes.
+Let an AI agent use your iPhone while iDevBench is open: it can see the screen, read its buttons and text, tap and type, open apps, set the location and drive routes.
 
 <table align="center"><tr>
 <td align="center" valign="top" width="120"><img src="docs/logos/claude.svg" width="36" height="36" alt=""><br>Claude Code<br>Claude Desktop</td>
@@ -186,7 +186,7 @@ Add an MCP server with the address `http://127.0.0.1:8766/mcp` (the browser edit
 
 </details>
 
-The agent reads a built-in guide on how to use the phone safely. It only enters your passcode if you ask it to and give it the passcode. Screenshots go to the AI service the agent runs on. Details: [docs/API.md](docs/API.md#ai-agents-mcp).
+The agent reads a built-in guide on how to use the phone safely. It only enters your passcode if you ask it to and give it the passcode. In the standalone app, a bar at the top of the side menu shows what the agent is doing, with a **Pause** button; **Agent activity** under Mirroring lists each step. While you use the mirrored screen yourself, the agent waits. Screenshots go to the AI service the agent runs on. Details: [docs/API.md](docs/API.md#ai-agents-mcp).
 
 ## Features
 
@@ -240,7 +240,7 @@ The agent reads a built-in guide on how to use the phone safely. It only enters 
 
 * **See the iPhone's screen** live in its own section of the app (switch between *Location* and *Mirroring* at the top), over the USB cable. Needs iOS 27 or newer. The picture turns with the phone.
 * **Control it:** click to tap, drag to swipe, scroll with the mouse wheel, Ctrl + wheel (or a trackpad pinch) to pinch and zoom, right-click for Home. Buttons next to the screen for Home, Lock, Volume, Mute and Siri, and for the gestures: app switcher, Control Centre, notifications and Back. Over the screen the pointer is a small dot that dips when you click, and a swipe leaves a faint trail.
-* **Type:** click the screen and type on your keyboard (Ctrl works as the iPhone's ⌘, so Ctrl+C and Ctrl+V copy and paste on the phone).
+* **Type:** click the screen and type on your keyboard (Ctrl works as the iPhone's ⌘). In the standalone app, Ctrl+V pastes what you copied on your computer (text or a picture), and *Copy from iPhone* brings the phone's clipboard to your computer.
 * **Sound:** hear what the iPhone plays (standalone app).
 * **Screenshots and recordings:** save a picture, or record the screen with its sound as a video file, to your Downloads folder or a folder you choose in *Settings › Mirroring*.
 * **Stats** shows the stream's frame rate, data rate and delay, and the iPhone's CPU, memory, GPU, battery and temperature; **Restart stream** restarts a frozen picture (the app also does this by itself).

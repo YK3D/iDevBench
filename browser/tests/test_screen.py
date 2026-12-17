@@ -164,7 +164,7 @@ def test_mirror_routes_with_the_simulator(client):
     assert client.post("/api/screen/input", json={"t": "tap", "x": 0.5, "y": 0.5}).status_code == 409
     s = client.post("/api/screen/start", json={"driver": "mock"}).json()
     assert (s["state"], s["simulated"], s["width"]) == ("on", True, 1170)
-    assert client.post("/api/screen/input", json={"t": "text", "text": "hi"}).json() == {"ok": True}
+    assert client.post("/api/screen/input", json={"t": "text", "text": "hi"}).json() == {"ok": True, "outcome": "done"}
     assert client.post("/api/screen/input", json={"t": "tap", "x": 2, "y": 0}).status_code == 400
     assert client.get("/api/screen/screenshot").status_code == 409
     # The test client sends "Host: testserver" for WebSockets unless told otherwise.
@@ -218,3 +218,93 @@ def test_unanswered_keyframe_requests_restart_the_stream(monkeypatch):
     with pytest.raises(mi._Restart) as e:
         asyncio.run(asyncio.wait_for(live._feedback(), 10))
     assert e.value.auto and len(requests) == mi.MAX_KEY_REQUESTS
+
+
+def test_reconnecting_waits_longer_each_time_then_gives_up():
+    assert [mi.retry_after(n, 10) for n in range(1, 7)] == [2, 4, 8, 15, 15, 15]
+    assert mi.retry_after(0, 0) == 2
+    assert mi.retry_after(3, mi.RECONNECT_FOR) is None
+
+
+def test_a_session_that_ran_reconnects_after_losing_the_iphone(monkeypatch):
+    """Runs the real session loop with a fake stream: it runs, loses the phone, fails once, comes back."""
+    import asyncio
+    from contextlib import AsyncExitStack  # noqa: F401 - the loop opens one per try
+
+    script = iter(["run", "fail", "run"])
+    states = []
+
+    class FakeLive:
+        def __init__(self, m, session):
+            self.m, self.session = m, session
+
+        async def open(self, stack, udid, audio):
+            step = next(script, "stop")
+            if step == "fail":
+                raise ConnectionError("no device")
+            if step == "stop":
+                raise asyncio.CancelledError
+            self.m._set(self.session, state="on")
+
+        async def loop(self):
+            states.append(self.m.status["state"])
+            raise mi.ScreenError("The connection to the iPhone was lost.")
+
+    waits = []
+
+    async def no_wait(s):
+        waits.append(s)
+        states.append(screen.status["state"])
+
+    monkeypatch.setattr(mi, "_Live", FakeLive)
+    monkeypatch.setattr(mi.asyncio, "sleep", no_wait)
+    screen = mi.Screen()
+
+    async def go():
+        ready = asyncio.get_running_loop().create_future()
+        screen.session = 1
+        with pytest.raises(asyncio.CancelledError):
+            await screen._run(1, None, False, ready)
+        assert ready.done() and ready.exception() is None
+
+    asyncio.run(go())
+    assert waits == [2.0, 4.0, 2.0], "a new loss after reconnecting starts the waits over"
+    assert states == ["on", "reconnecting", "reconnecting", "on", "reconnecting"]
+    screen.status["state"] = "reconnecting"
+    with pytest.raises(mi.ScreenError, match="nothing was sent"):
+        asyncio.run(screen.input(("tap", 0, 0)))
+
+
+def test_a_session_that_never_ran_fails_at_once(monkeypatch):
+    import asyncio
+
+    class FakeLive:
+        def __init__(self, m, session):
+            pass
+
+        async def open(self, stack, udid, audio):
+            raise mi.ScreenError("Screen mirroring needs iOS 27 or newer. This iPhone has iOS 17.0.")
+
+    monkeypatch.setattr(mi, "_Live", FakeLive)
+    screen = mi.Screen()
+    screen.session = 1
+
+    async def go():
+        ready = asyncio.get_running_loop().create_future()
+        await screen._run(1, None, False, ready)
+        return ready
+
+    ready = asyncio.run(go())
+    assert "iOS 27" in str(ready.exception())
+    assert screen.status["state"] == "error"
+
+
+def test_a_stream_that_never_starts_gives_up(monkeypatch):
+    import asyncio
+
+    async def never():
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(mi, "START_LIMIT", 0.05)
+    with pytest.raises(mi.ScreenError, match="didn't start sending its screen"):
+        asyncio.run(mi._within_start_limit("screen", never()))

@@ -70,6 +70,7 @@
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 18V8a1.5 1.5 0 0 1 1.5-1.5h4"/></symbol>
     <symbol id="i-screen" viewBox="0 0 24 24"><rect x="6.5" y="2.8" width="11" height="18.4" rx="2.4"/><rect x="8.6" y="5.6" width="6.8" height="10.6" rx=".6"/><path d="M10.8 18.6h2.4"/></symbol>
+    <symbol id="i-agent" viewBox="0 0 24 24"><path d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9z"/><path d="M18 14.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></symbol>
     <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle fill="currentColor" stroke="none" cx="12" cy="12" r="3.6"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M4.5 10.5L12 4l7.5 6.5V19a1 1 0 0 1-1 1H14v-5.5h-4V20H5.5a1 1 0 0 1-1-1z"/></symbol>
     <symbol id="i-vol-up" viewBox="0 0 24 24"><path d="M3.5 9.5h3l4-3.5v12l-4-3.5h-3z"/><path d="M15 12h5.5M17.75 9.25v5.5"/></symbol>
@@ -105,6 +106,11 @@
     <div id="update-banner" class="banner" hidden>
       <span id="update-text" class="grow"></span>
       <button id="btn-update-install" class="primary" hidden>Restart now</button>
+    </div>
+    <div id="agent-banner" class="banner agent-banner" role="status" aria-live="polite" hidden>
+      <svg class="ico" aria-hidden="true"><use href="#i-agent"/></svg>
+      <span id="agent-banner-text" class="grow"></span>
+      <button id="btn-agent-banner" type="button" title="Pause or resume AI agents">Pause</button>
     </div>
     <!-- ============ SECTIONS: location tools, or the iPhone's screen ============ -->
     <nav class="seg modes" id="modes" role="tablist" aria-label="Section">
@@ -469,6 +475,19 @@
           <button id="btn-agent-setup" type="button">Connect an AI agent</button>
         </div>
       </details>
+      <details class="section" id="sec-agent" open hidden>
+        <summary><svg class="ico sec-ico"><use href="#i-agent"/></svg><span class="sec-title">Agent activity</span><span id="agent-sub" class="sec-sub"></span></summary>
+        <div class="sec-body">
+          <button id="btn-agent-pause" type="button" title="Paused agents can't read or touch the iPhone. A route they started keeps playing.">Pause agents</button>
+          <ol id="agent-feed" class="agent-feed" aria-label="What agents did, newest first"></ol>
+          <p id="agent-empty" class="hint">Nothing yet. When an AI agent uses the iPhone through iDevBench, each step shows here.</p>
+          <div class="field-row agent-tools">
+            <button id="btn-agent-export" type="button" title="Save this list as a file in the folder for screenshots and recordings">Export</button>
+            <button id="btn-agent-clear" type="button">Clear</button>
+            <button id="btn-agent-capture" type="button" title="Save what the iPhone reports about the screen right now, for a bug report. It includes the text on the screen.">Save screen data</button>
+          </div>
+        </div>
+      </details>
     </div>
   </aside>
   <div id="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the side menu" tabindex="0" title="Drag to resize · double-click to reset"></div>
@@ -509,6 +528,7 @@
         <canvas id="mirror-trail" class="mirror-trail" aria-hidden="true"></canvas>
         <span id="mirror-cursor" class="mirror-cursor" hidden></span>
         <div id="mirror-stats" class="mirror-stats" hidden></div>
+        <div id="mirror-caption" class="mirror-caption" aria-hidden="true"></div>
         <div class="mirror-skeleton">
           <i class="sk-btn action"></i><i class="sk-btn vol-up"></i><i class="sk-btn vol-down"></i><i class="sk-btn side"></i>
           <div class="sk-screen">
@@ -536,6 +556,7 @@
         <hr>
         <button id="btn-mirror-rotate" title="Turn the picture by 90° (if it doesn't follow the iPhone)"><svg class="ico"><use href="#i-rotate"/></svg><span>Rotate</span></button>
         <button id="btn-mirror-refresh" title="Restart the picture if it froze"><svg class="ico"><use href="#i-refresh"/></svg><span>Restart stream</span></button>
+        <button id="btn-mirror-copy" title="Copy what the iPhone's clipboard holds (text or a picture) to this computer. Ctrl+V on the screen goes the other way."><svg class="ico"><use href="#i-copy"/></svg><span>Copy from iPhone</span></button>
         <button id="btn-mirror-shot" title="Save a screenshot"><svg class="ico"><use href="#i-camera"/></svg><span>Screenshot</span></button>
         <button id="btn-mirror-rec" title="Record the screen and sound"><svg class="ico"><use href="#i-rec"/></svg><span>Record</span></button>
         <button id="btn-mirror-stats" title="Frame rate, data rate, and the iPhone's CPU, memory, GPU and temperature"><svg class="ico"><use href="#i-bars"/></svg><span>Stats</span></button>
@@ -631,6 +652,9 @@
       <p class="hint">Let an AI agent (Claude, ChatGPT Codex, Cursor, Gemini and others) use your iPhone through iDevBench: see and control the screen, set its location and drive routes. Copy this prompt and paste it into the agent once. Keep iDevBench open while the agent works.</p>
       <textarea id="agent-prompt" rows="9" readonly spellcheck="false"></textarea>
       <div class="field-row"><button id="btn-agent-copy" type="button" class="primary grow">Copy prompt</button></div>
+      <h3>What the agent can use</h3>
+      <p class="hint">Some AI apps work better with fewer tools. Untick what the agent doesn't need; it sees the change the next time it loads its tools.</p>
+      <div id="agent-toolsets" class="checks"></div>
       <h3>Claude Desktop</h3>
       <p class="hint">The Claude app for Windows and Mac can't set this up from a chat. This button adds iDevBench to it; then quit Claude completely and open it again.</p>
       <div class="field-row"><button id="btn-agent-claude" type="button" class="fixed">Add to Claude Desktop</button><span id="agent-claude-status" class="small muted"></span></div>

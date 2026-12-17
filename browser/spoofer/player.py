@@ -12,11 +12,13 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from . import geo
-from .device.base import DeviceDriver, DeviceError
+from .device.base import RECONNECTING, DeviceDriver, DeviceError
 from .gpx_io import write_gpx
 from .profile import Timeline
 
 log = logging.getLogger(__name__)
+
+RETRY_EVERY_S = 0.5  # how often a player waiting for a reconnecting iPhone tries the same position again
 
 
 @dataclass
@@ -57,6 +59,9 @@ class Player:
         self.held_at: Optional[int] = None  # waypoint index while held
         self.position: Optional[Position] = None
         self.error: Optional[str] = None
+        # The iPhone dropped out and is being reached again: the route's clock stands still at the
+        # last position and carries on from there once the iPhone is back.
+        self.reconnecting = False
         self._task: Optional[asyncio.Task] = None
         self._gpx_path: Optional[str] = None
         self._rng = random.Random()
@@ -91,6 +96,7 @@ class Player:
             "direction": self.direction,
             "position": self.position.to_dict() if self.position else None,
             "error": self.error,
+            "reconnecting": self.reconnecting,
             "joystick": {"bearing": self.joy_bearing, "speed_kmh": self.joy_speed_kmh, "moving": self.joy_moving},
         }
 
@@ -215,7 +221,7 @@ class Player:
 
     async def teleport(self, lat: float, lon: float) -> dict:
         geo.validate_latlon(lat, lon)
-        self._require_driver()
+        self._require_reachable()
         prev = self.position
         await self.stop()
         await self._send(lat, lon, jitter=False)
@@ -226,8 +232,8 @@ class Player:
         return out
 
     async def clear(self) -> None:
+        self._require_reachable()
         await self.stop()
-        self._require_driver(connected=True)
         await self.driver.clear_location()
         self.position = None
 
@@ -259,6 +265,13 @@ class Player:
         if connected and not self.driver.connected:
             raise DeviceError("No device connected. Connect your iPhone (or the Simulator) first.")
 
+    def _require_reachable(self) -> None:
+        """Also refuses while the iPhone is reconnecting, so a teleport or clear that can't be sent
+        doesn't stop the route first."""
+        self._require_driver()
+        if self.driver.reconnecting:
+            raise DeviceError(RECONNECTING)
+
     async def _cancel_task(self) -> None:
         task, self._task = self._task, None
         if task is not None and not task.done():
@@ -267,12 +280,30 @@ class Player:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        self.reconnecting = False
 
     async def _send(self, lat: float, lon: float, speed: float = 0.0, course: float = 0.0, jitter: bool = True) -> None:
         if jitter and self.jitter_m > 0:
             lat, lon = geo.jitter((lat, lon), self.jitter_m, self._rng)
         await self.driver.set_location(lat, lon)
         self.position = Position(lat, lon, speed, course)
+
+    async def _send_through(self, lat: float, lon: float, speed: float = 0.0, course: float = 0.0, jitter: bool = True) -> bool:
+        """Sends one position of a route or the joystick. While the iPhone is reconnecting it waits,
+        trying the same position again, so the movement carries on from where it stopped. Returns
+        whether it had to wait (the caller restarts its clock, so nothing jumps ahead)."""
+        waited = False
+        while True:
+            try:
+                await self._send(lat, lon, speed, course, jitter)
+            except Exception:
+                if not self.driver.reconnecting:
+                    raise
+                waited = self.reconnecting = True
+                await asyncio.sleep(RETRY_EVERY_S)
+                continue
+            self.reconnecting = False
+            return waited
 
     async def _run_timeline(self) -> None:
         try:
@@ -286,6 +317,7 @@ class Player:
             log.exception("playback failed")
             self.error = str(e)
             self.state = "error"
+            self.reconnecting = False
 
     def _hold(self, h: float, index: int) -> None:
         self.t = h
@@ -299,7 +331,8 @@ class Player:
         last = loop.time()
         while True:
             p = tl.at(self.t)
-            await self._send(p.lat, p.lon, p.speed_ms, p.course if self.direction > 0 else (p.course + 180) % 360)
+            if await self._send_through(p.lat, p.lon, p.speed_ms, p.course if self.direction > 0 else (p.course + 180) % 360):
+                last = loop.time()  # the clock stood still while the iPhone was away
             if self.state == "held":
                 return  # the device waits at the checkpoint until Continue
             # end handling
@@ -386,15 +419,19 @@ class Player:
                 if self.joy_moving:
                     dist = self.joy_speed_kmh / 3.6 * dt
                     lat, lon = geo.destination((self.position.lat, self.position.lon), self.joy_bearing, dist)
-                    await self.driver.set_location(lat, lon)
-                    self.position = Position(lat, lon, self.joy_speed_kmh / 3.6, self.joy_bearing)
-                elif now - self.position.sent_at > 5:
+                    waited = await self._send_through(lat, lon, self.joy_speed_kmh / 3.6, self.joy_bearing, jitter=False)
+                elif time.time() - self.position.sent_at > 5:
                     # keep-alive so apps polling for updates still see a fresh fix
-                    await self.driver.set_location(self.position.lat, self.position.lon)
-                    self.position = Position(self.position.lat, self.position.lon, 0.0, self.joy_bearing)
+                    p = self.position
+                    waited = await self._send_through(p.lat, p.lon, 0.0, self.joy_bearing, jitter=False)
+                else:
+                    waited = False
+                if waited:
+                    last = loop.time()
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("joystick failed")
             self.error = str(e)
             self.state = "error"
+            self.reconnecting = False

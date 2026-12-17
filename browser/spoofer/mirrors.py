@@ -15,6 +15,7 @@ from typing import Callable, Optional
 from .device.base import DeviceDriver, DeviceError, DeviceInfo
 
 SEND_TIMEOUT_S = 20.0
+RECHECK_S = 0.5  # how often a mirror waiting for its reconnecting iPhone checks whether it is back
 
 
 class MirrorLink:
@@ -22,6 +23,7 @@ class MirrorLink:
         self.driver = driver
         self.info: Optional[DeviceInfo] = driver.info
         self.error: Optional[str] = None
+        self.reconnecting = False  # the phone dropped out; the newest position goes out once it's back
         self.sent = 0
         self._busy = False
         self._pending: Optional[tuple] = None  # ("set", lat, lon) or ("clear",): only the newest counts
@@ -71,6 +73,16 @@ class MirrorLink:
                 self.error = "The iPhone stopped answering."
                 return
             except Exception as e:  # DeviceError or a transport failure: this mirror is lost
+                if self.driver.reconnecting:
+                    # wait for the phone, then send the newest position (this one, unless a newer came in)
+                    if self._pending is None:
+                        self._pending = cmd
+                    self.reconnecting = True
+                    while self.driver.reconnecting:
+                        await asyncio.sleep(RECHECK_S)
+                    self.reconnecting = False
+                    self._wake.set()
+                    continue
                 self.error = str(e) or e.__class__.__name__
                 return
             finally:
@@ -91,7 +103,7 @@ class MirrorLink:
 
     def to_dict(self) -> dict:
         d = self.info.to_dict() if self.info else {}
-        d.update({"state": "lost" if self.lost else "ok", "error": self.error})
+        d.update({"state": "lost" if self.lost else "reconnecting" if self.reconnecting else "ok", "error": self.error})
         return d
 
 
@@ -113,6 +125,10 @@ class FanOut(DeviceDriver):
     @property
     def live(self) -> bool:  # type: ignore[override]
         return self._primary().live
+
+    @property
+    def reconnecting(self) -> bool:  # type: ignore[override]
+        return self._primary().reconnecting
 
     async def list_devices(self) -> list[dict]:
         return await self._primary().list_devices()

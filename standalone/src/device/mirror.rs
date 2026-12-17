@@ -38,7 +38,16 @@ impl Backend {
             Self::Mock(d) => d.info = None,
         }
     }
+    fn reconnecting(&self) -> bool {
+        match self {
+            Self::Idevice(d) => d.reconnecting(),
+            Self::Mock(d) => d.info.is_some() && d.down,
+        }
+    }
 }
+
+/// How often a mirror waiting for its reconnecting iPhone checks whether it is back.
+const RECHECK: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cmd {
@@ -57,9 +66,12 @@ pub struct Shared {
     pub location: Option<(f64, f64)>,
     pub history: usize,
     done_seq: u64,
-    /// test hooks: a delay before each send, and every send failing
+    /// the phone dropped out and is being reached again; the newest position goes out once it's back
+    pub reconnecting: bool,
+    /// test hooks: a delay before each send, every send failing, and the phone reconnecting
     pub delay_ms: u64,
     pub fail: bool,
+    pub down: bool,
 }
 
 pub struct Mirror {
@@ -129,22 +141,32 @@ impl Mirror {
 
     pub fn to_json(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(&self.info).unwrap_or_default();
-        let err = self.shared.lock().unwrap().error.clone();
-        v["state"] = serde_json::json!(if err.is_some() { "lost" } else { "ok" });
+        let (err, back) = {
+            let s = self.shared.lock().unwrap();
+            (s.error.clone(), s.reconnecting)
+        };
+        v["state"] = serde_json::json!(if err.is_some() { "lost" } else if back { "reconnecting" } else { "ok" });
         v["error"] = serde_json::json!(err);
         v
     }
 }
 
 async fn run(mut backend: Backend, mut rx: watch::Receiver<(u64, Cmd)>, shared: Arc<Mutex<Shared>>) {
-    loop {
-        if rx.changed().await.is_err() {
-            break; // the mirror was dropped without closing
-        }
-        let (seq, cmd) = *rx.borrow_and_update();
-        let (delay, fail) = {
+    // a command to send again once the phone is back from reconnecting
+    let mut again: Option<(u64, Cmd)> = None;
+    'commands: loop {
+        let (seq, cmd) = match again.take() {
+            Some(c) => c,
+            None => {
+                if rx.changed().await.is_err() {
+                    break; // the mirror was dropped without closing
+                }
+                *rx.borrow_and_update()
+            }
+        };
+        let (delay, fail, down) = {
             let s = shared.lock().unwrap();
-            (s.delay_ms, s.fail)
+            (s.delay_ms, s.fail, s.down)
         };
         let res = match cmd {
             Cmd::Idle => Ok(()),
@@ -163,6 +185,9 @@ async fn run(mut backend: Backend, mut rx: watch::Receiver<(u64, Cmd)>, shared: 
                     if fail {
                         return Err("Lost the connection to the iPhone".to_string());
                     }
+                    if down {
+                        return Err(super::RECONNECTING.to_string());
+                    }
                     match cmd {
                         Cmd::Set(lat, lon) => backend.set(lat, lon).await,
                         _ => backend.clear().await,
@@ -174,6 +199,32 @@ async fn run(mut backend: Backend, mut rx: watch::Receiver<(u64, Cmd)>, shared: 
                 }
             }
         };
+        if res.is_err() && (backend.reconnecting() || shared.lock().unwrap().down) {
+            // Wait for the phone, keeping only the newest command, then send that one.
+            shared.lock().unwrap().reconnecting = true;
+            let mut next = (seq, cmd);
+            loop {
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            break 'commands;
+                        }
+                        next = *rx.borrow_and_update();
+                        if matches!(next.1, Cmd::Close { .. }) {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(RECHECK) => {
+                        if !backend.reconnecting() && !shared.lock().unwrap().down {
+                            break;
+                        }
+                    }
+                }
+            }
+            shared.lock().unwrap().reconnecting = false;
+            again = Some(next);
+            continue;
+        }
         let lost = {
             let mut s = shared.lock().unwrap();
             s.done_seq = seq;

@@ -56,6 +56,9 @@ Set `SPOOFER_DATA_DIR` to an empty folder first if you don't want the experiment
 ## Before you open a pull request
 
 - Both editions share the interface in `ui/`. A change to the server API or the speed engine needs the same change in `browser/` and `standalone/`, with tests in both.
+- Exception: the AI-agent and automation features (apps, the screen's element tree, element-based actions, workflows, the agent activity view, logs, developer tools) are only in the standalone app. Mark their tools with `"editions": ["standalone"]` in `ui/mcp-tools.json`; the browser edition then leaves them out of its tool list and answers their routes with `501`. The shared MCP layer (tool names, `aliases`, `toolset`) still changes in both.
+- Every MCP tool needs a `caption` (shown in the standalone app's agent activity list: `"Tap {selector}"`, `{key|fallback}`, `[optional part {key}]`). Requests from the app's own page carry `x-idevbench-client: app` (`api()` in `ui/app.js` adds it; a direct `fetch` must send `APP_CLIENT`), otherwise the standalone app treats them as an agent's: logged, and refused while agents are paused (`standalone/src/agent.rs`).
+- MCP tool names start with their group (`device_`, `location_`, `screen_`, …; letters, digits and `_` only) and each tool has a `toolset`. When you rename a tool, keep the old name in its `aliases` for one release.
 - Run the tests:
 
   ```bash
