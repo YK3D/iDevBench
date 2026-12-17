@@ -1,6 +1,7 @@
 //! Local HTTP server for the UI: same JSON API as the browser version (server.py), so the
 //! front end in ui/ is shared between both apps.
 
+use crate::device::services::{Clip, Job, Services, SimPhone};
 use crate::device::{DeviceManager, DriverKind, Via};
 use crate::player::{Devices, Player};
 use crate::profile::{self, Leg, ProfileSettings, Ramp, Timeline, Waypoint};
@@ -46,6 +47,10 @@ pub struct AppState {
     pub offline: Arc<Offline>,
     pub feature_tests: Arc<FeatureTests>,
     pub screen: Arc<crate::screen::Screen>,
+    /// Screenshots, apps and the clipboard without mirroring.
+    pub services: Arc<Services>,
+    /// The simulator's apps and clipboard.
+    pub sim_phone: SimPhone,
 }
 
 pub type App = Arc<AppState>;
@@ -65,6 +70,8 @@ impl AppState {
             restart: tokio::sync::Notify::new(),
             restart_requested: std::sync::atomic::AtomicBool::new(false),
             screen: Arc::default(),
+            services: Arc::default(),
+            sim_phone: SimPhone::default(),
         })
     }
 
@@ -167,6 +174,10 @@ pub fn router(app: App) -> Router {
         // Recordings can be long; they come from the app's own page.
         .route("/api/screen/save", post(screen_save).layer(DefaultBodyLimit::max(2 << 30)))
         .route("/api/screen/perf", get(screen_perf))
+        .route("/api/apps", get(apps_list))
+        .route("/api/apps/launch", post(apps_launch))
+        .route("/api/apps/terminate", post(apps_terminate))
+        .route("/api/clipboard", get(clipboard_get).post(clipboard_set))
         .route("/api/pick-folder", post(pick_folder))
         .route("/api/mcp/setup", get(mcp_setup))
         .route("/api/mcp/claude-desktop", post(mcp_claude_desktop))
@@ -236,9 +247,168 @@ async fn screen_input(State(app): State<App>, Json(b): Json<Value>) -> R {
     Ok(Json(json!({"ok": true})))
 }
 
+/// Takes the picture through the mirroring session when one runs, else through the phone's
+/// developer services (no mirroring needed).
 async fn screen_screenshot(State(app): State<App>) -> Result<Response, ApiError> {
-    let png = app.screen.screenshot().await.map_err(dev)?;
+    let png = if app.screen.status().state == "on" {
+        app.screen.screenshot().await.map_err(dev)?
+    } else {
+        let (simulated, udid) = phone(&app).await;
+        if simulated {
+            return Err(dev("The simulator has no screen to capture."));
+        }
+        app.services.screenshot(udid).await.map_err(dev)?
+    };
     Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png).into_response())
+}
+
+/// Whether requests go to the simulator, and the phone to use otherwise (the connected one, or
+/// the first one found).
+async fn phone(app: &App) -> (bool, Option<String>) {
+    let (kind, udid) = {
+        let d = app.devices.lock().await;
+        (d.kind, d.info().map(|i| i.udid))
+    };
+    let s = app.screen.status();
+    (kind == DriverKind::Mock || (s.simulated && s.state == "on"), udid)
+}
+
+#[derive(Deserialize, Default)]
+struct AppsQ {
+    #[serde(default)]
+    all: Option<String>,
+}
+
+async fn apps_list(State(app): State<App>, Query(q): Query<AppsQ>) -> R {
+    let all = matches!(q.all.as_deref(), Some("1" | "true"));
+    let (simulated, udid) = phone(&app).await;
+    let apps = if simulated { SimPhone::apps() } else { app.services.apps(udid, all).await.map_err(dev)? };
+    Ok(Json(json!({"apps": apps})))
+}
+
+#[derive(Deserialize)]
+struct LaunchIn {
+    app: String,
+    #[serde(default)]
+    arguments: Vec<String>,
+    #[serde(default)]
+    environment: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    restart: bool,
+}
+
+async fn apps_launch(State(app): State<App>, Json(b): Json<LaunchIn>) -> R {
+    let (simulated, udid) = phone(&app).await;
+    let (bundle_id, pid) = if simulated {
+        app.sim_phone.launch(&b.app).map_err(bad)?
+    } else {
+        let LaunchIn { app: name, arguments, environment, restart } = b;
+        app.services.call(udid, |reply| Job::Launch { app: name, arguments, environment, restart, reply }).await.map_err(dev)?
+    };
+    Ok(Json(json!({"bundle_id": bundle_id, "pid": pid})))
+}
+
+#[derive(Deserialize)]
+struct TerminateIn {
+    app: String,
+}
+
+async fn apps_terminate(State(app): State<App>, Json(b): Json<TerminateIn>) -> R {
+    let (simulated, udid) = phone(&app).await;
+    let (bundle_id, pids) = if simulated {
+        app.sim_phone.terminate(&b.app).map_err(bad)?
+    } else {
+        let name = b.app;
+        app.services.call(udid, |reply| Job::Terminate { app: name, reply }).await.map_err(dev)?
+    };
+    Ok(Json(json!({"bundle_id": bundle_id, "was_running": !pids.is_empty(), "pids": pids})))
+}
+
+#[derive(Deserialize, Default)]
+struct ClipQ {
+    /// `1`: answer with the picture itself when the clipboard holds a PNG or JPEG.
+    #[serde(default)]
+    image: Option<String>,
+}
+
+/// What the phone's clipboard holds: `{"kind": "text", "text"}`, `{"kind": "image", "type",
+/// "bytes", "data" (base64)}`, `{"kind": "empty"}`, `{"kind": "app_content"}` (copied in an app;
+/// left unread, because reading it can stall the phone's clipboard) or `{"kind": "unknown"}`.
+async fn clipboard_get(State(app): State<App>, Query(q): Query<ClipQ>) -> Result<Response, ApiError> {
+    use base64::Engine;
+    let (simulated, udid) = phone(&app).await;
+    let clip = if simulated {
+        app.sim_phone.clipboard.lock().unwrap().clone().map_or(Clip::Empty, Clip::Text)
+    } else {
+        app.services.call(udid, Job::ClipboardGet).await.map_err(dev)?
+    };
+    let v = match clip {
+        Clip::Text(text) => json!({"kind": "text", "text": text}),
+        Clip::Image(kind, bytes) => {
+            let mime = match kind.as_str() {
+                "public.png" => Some("image/png"),
+                "public.jpeg" => Some("image/jpeg"),
+                _ => None,
+            };
+            let as_image = matches!(q.image.as_deref(), Some("1" | "true"));
+            match mime {
+                Some(mime) if as_image => {
+                    return Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")], bytes).into_response());
+                }
+                // A TIFF can't be shown to an agent; it gets the description only.
+                None if as_image => json!({"kind": "image", "type": kind, "bytes": bytes.len()}),
+                _ => json!({"kind": "image", "type": kind, "bytes": bytes.len(), "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}),
+            }
+        }
+        Clip::Empty => json!({"kind": "empty"}),
+        Clip::AppContent => json!({"kind": "app_content", "note": "Copied in an app (for example rich text). It is left unread: reading it from a computer can stall the iPhone's clipboard."}),
+        Clip::Unknown => json!({"kind": "unknown"}),
+    };
+    Ok(Json(v).into_response())
+}
+
+#[derive(Deserialize)]
+struct ClipIn {
+    #[serde(default)]
+    text: Option<String>,
+    /// A PNG or JPEG, base64 (a `data:` URL is accepted too).
+    #[serde(default)]
+    image: Option<String>,
+}
+
+async fn clipboard_set(State(app): State<App>, Json(b): Json<ClipIn>) -> R {
+    use base64::Engine;
+    let clip = match (b.text, b.image) {
+        (Some(t), None) => {
+            if t.len() > 1 << 20 {
+                return Err(bad("The text is too long for the clipboard (1 MB at most)."));
+            }
+            Clip::Text(t)
+        }
+        (None, Some(img)) => {
+            let raw = img.split_once("base64,").map_or(img.as_str(), |(_, d)| d);
+            let bytes = base64::engine::general_purpose::STANDARD.decode(raw.trim()).map_err(|_| bad("The image is not valid base64."))?;
+            let kind = if bytes.starts_with(b"\x89PNG") {
+                "public.png"
+            } else if bytes.starts_with(&[0xFF, 0xD8]) {
+                "public.jpeg"
+            } else {
+                return Err(bad("Send a PNG or JPEG picture."));
+            };
+            Clip::Image(kind.into(), bytes)
+        }
+        _ => return Err(bad("Send either text or image.")),
+    };
+    let (simulated, udid) = phone(&app).await;
+    if simulated {
+        match clip {
+            Clip::Text(t) => *app.sim_phone.clipboard.lock().unwrap() = Some(t),
+            _ => return Err(dev("The simulator's clipboard holds text only.")),
+        }
+    } else {
+        app.services.call(udid, |reply| Job::ClipboardSet(clip, reply)).await.map_err(dev)?;
+    }
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]
@@ -1808,6 +1978,47 @@ mod tests {
         let q = McpQ { toolsets: toolsets.map(String::from) };
         let r = mcp(State(a.clone()), Query(q), axum::body::Bytes::from(body)).await;
         serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 24).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mcp_opens_and_closes_apps_and_uses_the_clipboard() {
+        let a = app();
+        let call = |name: &'static str, args: Value| {
+            let a = a.clone();
+            async move { mcp_rpc(&a, None, "tools/call", json!({"name": name, "arguments": args})).await["result"].clone() }
+        };
+        let ok = |r: &Value| assert!(r["isError"].is_null(), "{r}");
+        ok(&call("device_connect", json!({"driver": "mock"})).await);
+        let apps = call("apps_list", json!({"all": true})).await;
+        ok(&apps);
+        assert!(apps["structuredContent"]["apps"].as_array().unwrap().iter().any(|x| x["bundle_id"] == "com.apple.Preferences" && x["kind"] == "system"));
+        assert!(apps["structuredContent"]["apps"][0].get("path").is_none());
+        let opened = call("apps_launch", json!({"app": "settings"})).await;
+        ok(&opened);
+        assert_eq!(opened["structuredContent"]["bundle_id"], "com.apple.Preferences");
+        let unknown = call("apps_launch", json!({"app": "Nope"})).await;
+        assert!(unknown["isError"].as_bool().unwrap() && unknown["content"][0]["text"].as_str().unwrap().contains("apps_list"));
+        let closed = call("apps_terminate", json!({"app": "com.apple.Preferences"})).await;
+        assert_eq!(closed["structuredContent"]["was_running"], true);
+        assert_eq!(call("apps_terminate", json!({"app": "Settings"})).await["structuredContent"]["was_running"], false);
+
+        assert_eq!(call("device_clipboard_read", json!({})).await["structuredContent"]["kind"], "empty");
+        ok(&call("device_clipboard_write", json!({"text": "héllo 👋"})).await);
+        let clip = call("device_clipboard_read", json!({})).await;
+        assert_eq!((clip["structuredContent"]["kind"].as_str(), clip["structuredContent"]["text"].as_str()), (Some("text"), Some("héllo 👋")));
+        // no screen in the simulator, mirroring or not
+        assert!(call("screen_screenshot", json!({})).await["isError"].as_bool().unwrap());
+
+        // the HTTP API checks what it is sent
+        let send = |method: &str, path: &str, body: Value| {
+            let req = axum::http::Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1").header(header::CONTENT_TYPE, "application/json");
+            let r = router(a.clone()).oneshot(req.body(Body::from(body.to_string())).unwrap());
+            async move { r.await.unwrap().status() }
+        };
+        use tower::ServiceExt;
+        assert_eq!(send("POST", "/api/clipboard", json!({"text": "a", "image": "b"})).await, StatusCode::BAD_REQUEST);
+        assert_eq!(send("POST", "/api/clipboard", json!({"image": "aGVsbG8="})).await, StatusCode::BAD_REQUEST);
+        assert_eq!(send("POST", "/api/apps/launch", json!({})).await, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]

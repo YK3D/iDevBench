@@ -1025,6 +1025,18 @@ async def screen_perf():
     return S().screen.get_perf()
 
 
+# The apps, the clipboard and the other agent and automation features are built in the
+# standalone app only (see CONTRIBUTING.md); their routes answer 501 here.
+STANDALONE_ONLY = "Not available in the browser edition; use the standalone app (iDevBench.exe)."
+
+
+@app.api_route("/api/apps", methods=["GET"])
+@app.api_route("/api/apps/{rest:path}", methods=["GET", "POST"])
+@app.api_route("/api/clipboard", methods=["GET", "POST"])
+async def standalone_only():
+    raise HTTPException(501, STANDALONE_ONLY)
+
+
 # Windows' folder dialog. This server runs in the background, so the dialog gets a visible
 # (invisible-looking) topmost owner window to come up in front; the path is written as UTF-8
 # bytes because a background process has no console to set an encoding on.

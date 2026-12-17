@@ -36,7 +36,7 @@ Needs iOS 27 or newer. The phone only accepts touches and keys while mirroring r
 | `POST /api/screen/start` | `{"driver": "pmd3", "udid": null, "audio": true}` | Start (all fields optional; defaults to the device the app is connected to). Returns the status once the picture is flowing |
 | `POST /api/screen/stop` | `{}` | Stop |
 | `POST /api/screen/input` | one input, see below | Tap, swipe, press a button or type |
-| `GET /api/screen/screenshot` | | A PNG of the screen, taken by the phone |
+| `GET /api/screen/screenshot` | | A PNG of the screen, taken by the phone. In the standalone app this works without mirroring (iOS 17 or newer) |
 | `GET /api/screen/ws` | WebSocket | Live picture, sound and status; send inputs on it too |
 | `POST /api/screen/save?name=<file>` | the file | Saves a screenshot or recording (`.png`, `.mp4`, `.webm`) to the folder chosen in *Settings › Mirroring* (Downloads by default); answers `{"path": ...}` |
 | `GET /api/screen/perf` | | The iPhone's `cpu` (% of all cores), `cores`, `memory_used` and `memory_total` (bytes), `gpu` (%), `fps` (its own frame rate), `battery` (%), `charging`, `battery_temp` (°C). Null until measured: the first request starts measuring |
@@ -109,6 +109,18 @@ with connect("ws://127.0.0.1:8766/api/screen/ws") as ws:
             print("frame", "key" if msg[1] else "delta", len(msg) - 10, "bytes")
 ```
 
+## Apps and the clipboard (standalone app)
+
+These need iOS 17 or newer and no mirroring. The browser edition answers `501`.
+
+| Method and path | Body | What it does |
+|---|---|---|
+| `GET /api/apps?all=true` | | The installed apps: `{"apps": [{"bundle_id", "name", "version", "kind"}]}`; `kind` is `system` (Apple's), `user` (App Store) or `developer`. `all=true` adds hidden system apps |
+| `POST /api/apps/launch` | `{"app": "Settings", "restart": false, "arguments": [], "environment": {}}` | Opens an app by bundle id or Home Screen name (the phone must be unlocked); answers `{"bundle_id", "pid"}`. `arguments` and `environment` go to a new process, so they restart the app |
+| `POST /api/apps/terminate` | `{"app": "com.apple.Preferences"}` | Force quits it; answers `{"bundle_id", "was_running", "pids"}` |
+| `GET /api/clipboard` | | `{"kind": "text", "text"}`, `{"kind": "image", "type", "bytes", "data"}` (base64), `{"kind": "empty"}`, or `{"kind": "app_content"}` for something copied in an app (rich text and the like), which is left unread because reading it from a computer can stall the phone's clipboard for about a minute. With `?image=1` a PNG or JPEG comes back as the picture itself |
+| `POST /api/clipboard` | `{"text": "..."}` or `{"image": "<base64 PNG or JPEG>"}` | Replaces what the clipboard holds |
+
 ## AI agents (MCP)
 
 iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server: AI agents (Claude, Codex, Cursor, Gemini, VS Code and others) get tools for everything the app does with the phone. The tools come in groups, and each name starts with its group:
@@ -116,9 +128,12 @@ iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server:
 | Group | Tools |
 |---|---|
 | Always there | `guide` (teaches the agent how to work with the phone; no skill files to install), `device_status`, `wait` |
-| `device` | `device_list`, `device_connect`, `device_disconnect`, `device_mount_image`, `device_reveal_developer_mode`, `device_performance` |
+| `device` | `device_list`, `device_connect`, `device_disconnect`, `device_mount_image`, `device_reveal_developer_mode`, `device_performance`, `device_clipboard_read`\*, `device_clipboard_write`\* |
 | `location` | `location_search`, `location_parse_link`, `location_set`, `location_clear`, `location_drive_route`, `location_play_track`, `location_playback`, `location_seek`, `location_playback_options`, `location_joystick`, `location_favourites` |
 | `screen` | `screen_start`, `screen_stop`, `screen_status`, `screen_screenshot`, `screen_tap`, `screen_long_press`, `screen_swipe`, `screen_gesture`, `screen_button`, `screen_type`, `screen_key`, `screen_refresh` |
+| `apps`\* | `apps_list`, `apps_launch`, `apps_terminate` |
+
+\* Standalone app only: the browser edition doesn't offer these tools.
 
 The list and descriptions are in [`ui/mcp-tools.json`](../ui/mcp-tools.json), the guide in [`ui/mcp-guide.md`](../ui/mcp-guide.md). The app must be open. The names the tools had before they were grouped (`tap`, `set_location`, `start_mirroring` …) still work for now, but agents only see the new ones.
 

@@ -31,7 +31,8 @@ Positions are fractions of the screenshot: `x = pixel x / width`, `y = pixel y /
 | Submit | `screen_key` usage 40 (Return) |
 | Select all / copy / paste | `screen_key` usage 4 / 6 / 25 with `command: true` |
 | Home Screen, app switcher, Control Centre, notifications, back | `screen_gesture` |
-| Open an app | `screen_gesture` home, `screen_swipe` down from the middle to open Search, `screen_type` its name, `screen_tap` the result |
+| Open or close an app | `apps_launch` / `apps_terminate` with its name or bundle id (`apps_list` shows them), when you have these tools. Otherwise `screen_gesture` home, `screen_swipe` down from the middle to open Search, `screen_type` its name, `screen_tap` the result |
+| Put text on the clipboard, or read it | `device_clipboard_write` / `device_clipboard_read`, when you have them |
 | Volume, lock, Siri | `screen_button` |
 | How hard the phone works | `device_performance` (ask twice; the first call starts measuring) |
 

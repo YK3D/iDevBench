@@ -12,6 +12,7 @@ Test builds from the `dev` branch are marked as pre-releases.
 - Wi-Fi connections: *Device tools › Connect over* (Automatic, USB cable only, Wi-Fi only) and *Allow Wi-Fi connection*, which turns on the phone's "Show this iPhone when on Wi-Fi" setting. The device list shows how each phone can be reached (USB, Wi-Fi, or both). In the browser version, a second iOS 17+ phone or an iOS 17+ phone over Wi-Fi needs the tunnel helper. Bluetooth isn't possible.
 
 ### New
+- **Apps and the clipboard (standalone app, iOS 17 and newer):** AI agents and other programs can list the iPhone's apps, open one by its name, close it, and read or set the clipboard (text or a picture). Screenshots no longer need screen mirroring to be on. Something copied inside an app, such as formatted text, is left unread, because reading it from a computer can freeze the phone's clipboard for about a minute.
 - **AI agents: tools in groups.** The agent's tools now come in groups (device, location, screen), and each name says its group (`screen_tap`, `location_set`). The old names keep working for now. *Settings › AI agents › What the agent can use* turns groups off for AI apps that work better with fewer tools.
 - **Open source:** iDevBench is now under the MIT License (the browser edition stays GPL v3 or later). The repository is now [YK3D/iDevBench](https://github.com/YK3D/iDevBench).
 - **New file names:** the downloads are now `iDevBench.exe` and `iDevBenchBrowser.exe`. Copies installed under the old names keep updating.

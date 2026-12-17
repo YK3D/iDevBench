@@ -13,6 +13,9 @@
   },
   "screen": {
    "title": "Screen: mirroring, screenshots, touches, buttons, typing"
+  },
+  "apps": {
+   "title": "Apps: list, open and close the iPhone's apps"
   }
  },
  "tools": [
@@ -712,7 +715,7 @@
     "screenshot"
    ],
    "toolset": "screen",
-   "description": "See the iPhone's screen now (a PNG in the phone's native, portrait orientation). Positions for screen_tap and the others are fractions of it: x = pixel x / width, y = pixel y / height.",
+   "description": "See the iPhone's screen now (a PNG in the phone's native, portrait orientation). The standalone app takes it without mirroring (iOS 17 or newer); the browser edition needs mirroring on. Positions for screen_tap and the others are fractions of it: x = pixel x / width, y = pixel y / height.",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -1036,6 +1039,150 @@
     [
      "GET",
      "/api/screen/perf"
+    ]
+   ]
+  },
+  {
+   "name": "device_clipboard_read",
+   "toolset": "device",
+   "editions": [
+    "standalone"
+   ],
+   "description": "What the iPhone's clipboard holds: text, a picture (shown to you), empty, or app_content (something copied in an app, such as rich text, which is left unread because reading it can stall the phone's clipboard).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/clipboard?image=1"
+    ]
+   ]
+  },
+  {
+   "name": "device_clipboard_write",
+   "toolset": "device",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Put text on the iPhone's clipboard, ready to paste. Replaces what it held.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/clipboard"
+    ]
+   ]
+  },
+  {
+   "name": "apps_list",
+   "toolset": "apps",
+   "editions": [
+    "standalone"
+   ],
+   "description": "The apps installed on the iPhone: bundle_id, name, version and kind (system = Apple's, user = from the App Store, developer = installed for development). all: true adds hidden system apps.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "all": {
+      "type": "boolean",
+      "description": "Include hidden system apps."
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/apps"
+    ]
+   ]
+  },
+  {
+   "name": "apps_launch",
+   "toolset": "apps",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Open an app on the iPhone, by bundle id (com.apple.Preferences) or by the name on the Home Screen (Settings). The phone must be unlocked. Brings it to the front if it is already running; restart: true closes it first. arguments and environment are passed to the new process (and restart it). Answers the bundle_id and process id.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Bundle id or app name."
+     },
+     "restart": {
+      "type": "boolean"
+     },
+     "arguments": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Launch arguments."
+     },
+     "environment": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Environment variables."
+     }
+    },
+    "required": [
+     "app"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/apps/launch"
+    ]
+   ]
+  },
+  {
+   "name": "apps_terminate",
+   "toolset": "apps",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Close (force quit) an app on the iPhone, by bundle id or name. Answers whether it was running.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Bundle id or app name."
+     }
+    },
+    "required": [
+     "app"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/apps/terminate"
     ]
    ]
   },

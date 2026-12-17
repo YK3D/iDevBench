@@ -3,6 +3,7 @@
 pub mod idev;
 pub mod mirror;
 pub mod mock;
+pub mod services;
 
 use serde::Serialize;
 
