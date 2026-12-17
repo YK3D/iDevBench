@@ -14,6 +14,9 @@
   "screen": {
    "title": "Screen: mirroring, screenshots, touches, buttons, typing"
   },
+  "ui": {
+   "title": "Screen elements: read the screen as buttons and text, tap and type by name"
+  },
   "apps": {
    "title": "Apps: list, open and close the iPhone's apps"
   }
@@ -1039,6 +1042,221 @@
      {
       "t": "refresh"
      }
+    ]
+   ]
+  },
+  {
+   "name": "ui_tree",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "full": {
+      "type": "boolean"
+     },
+     "all": {
+      "type": "boolean"
+     },
+     "offscreen": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/ui/tree"
+    ]
+   ]
+  },
+  {
+   "name": "ui_find",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Every element on the screen a selector matches, with where to touch it. Use it to check what a selector will hit before ui_tap.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     }
+    },
+    "required": [
+     "selector"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/find"
+    ]
+   ]
+  },
+  {
+   "name": "ui_tap",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Tap the element a selector names, then say what changed. Several matches or none is an error that lists the candidates, so nothing is tapped by guess. outcome: done (the tap went out; screen_changed and app_changed say what happened, and screen is the new reading), not_sent (nothing reached the phone: no such element, several, disabled, or mirroring off), unknown (an error while sending: read the screen before trying again, never repeat blindly). long_press_ms holds the finger instead. Needs screen mirroring on (iOS 27 or newer).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "long_press_ms": {
+      "type": "integer",
+      "minimum": 300,
+      "maximum": 5000
+     },
+     "read": {
+      "type": "boolean",
+      "description": "Answer the new screen (default true)."
+     }
+    },
+    "required": [
+     "selector"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/tap"
+    ]
+   ]
+  },
+  {
+   "name": "ui_type",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Type into a text field: the one selector names (tapped first), else the focused one. clear: true deletes what is there first; submit: true presses Return. Accents and emoji work (pasted through the clipboard, which is put back). Answers value: what the field shows afterwards; apps format, mask and correct text, so compare it with what you meant. Needs screen mirroring on.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "clear": {
+      "type": "boolean"
+     },
+     "submit": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/type"
+    ]
+   ]
+  },
+  {
+   "name": "ui_scroll",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Scroll once, or until the element until names is on screen (up to max swipes, 8 by default). direction is where the content goes: down shows what is below. within names the list to scroll when there are several. Stops early when the screen stops changing (at_end). Needs screen mirroring on.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "direction": {
+      "type": "string",
+      "enum": [
+       "down",
+       "up",
+       "left",
+       "right"
+      ]
+     },
+     "until": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "within": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "max": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30
+     }
+    },
+    "required": [
+     "direction"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/scroll"
+    ]
+   ]
+  },
+  {
+   "name": "ui_wait_for",
+   "toolset": "ui",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Wait until an element appears (gone: true: until it disappears), for loading screens and animations. Each look takes about a second; timeout_ms is 10000 by default, 30000 at most. Answers met: true or false.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "selector": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+     },
+     "gone": {
+      "type": "boolean"
+     },
+     "timeout_ms": {
+      "type": "integer",
+      "minimum": 500,
+      "maximum": 30000
+     }
+    },
+    "required": [
+     "selector"
+    ],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "POST",
+     "/api/ui/wait_for"
     ]
    ]
   },

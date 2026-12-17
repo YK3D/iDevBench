@@ -983,7 +983,7 @@ async def screen_stop():
 @app.post("/api/screen/input")
 async def screen_input(body: dict):
     await S().screen.input(parse_input(body))
-    return {"ok": True}
+    return {"ok": True, "outcome": "done"}
 
 
 @app.get("/api/screen/screenshot")
@@ -1031,6 +1031,7 @@ STANDALONE_ONLY = "Not available in the browser edition; use the standalone app 
 
 
 @app.api_route("/api/doctor", methods=["GET"])
+@app.api_route("/api/ui/{rest:path}", methods=["GET", "POST"])
 @app.api_route("/api/apps", methods=["GET"])
 @app.api_route("/api/apps/{rest:path}", methods=["GET", "POST"])
 @app.api_route("/api/clipboard", methods=["GET", "POST"])

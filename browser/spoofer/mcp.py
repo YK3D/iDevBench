@@ -167,7 +167,11 @@ async def run(tool: dict, args: dict, app: Any) -> list:
             except ValueError:
                 v = r.text
             if not r.is_success:
-                raise _ToolError(v.get("detail") if isinstance(v, dict) and isinstance(v.get("detail"), str) else f"HTTP {r.status_code}: {v}")
+                if not (isinstance(v, dict) and isinstance(v.get("detail"), str)):
+                    raise _ToolError(f"HTTP {r.status_code}: {v}")
+                # Errors that say more (an action's outcome, candidates to choose from) pass it on.
+                more = {k: x for k, x in v.items() if k != "detail"}
+                raise _ToolError(v["detail"] + ("\n" + json.dumps(more, ensure_ascii=False, separators=(",", ":")) if more else ""))
             answers.append(v)
     returns = tool.get("returns")
     out = {k: answers[returns[0]].get(k) for k in returns[1]} if returns else answers[-1]

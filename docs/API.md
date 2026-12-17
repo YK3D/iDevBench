@@ -122,6 +122,23 @@ These need iOS 17 or newer and no mirroring. The browser edition answers `501`.
 | `POST /api/clipboard` | `{"text": "..."}` or `{"image": "<base64 PNG or JPEG>"}` | Replaces what the clipboard holds |
 | `GET /api/doctor` | | Setup checks in order: `apple_device_service`, `iphone_found`, `trusted`, `ios_version`, `developer_mode`, `developer_image`, `developer_services`, `screen_control`. Each has `status` (`ok`, `warn`, `fail`, `skipped`), `detail`, and when it fails `user_action` (what the user does) and sometimes `agent_action` (a tool that fixes it). Only reads: it doesn't pair, mount or change anything |
 
+## Screen elements (standalone app)
+
+The screen as elements, read from the phone's accessibility service: no mirroring needed to read (iOS 17 or newer), mirroring on (iOS 27 or newer) to tap and type. The browser edition answers `501`. Each reading takes about a second (the phone waits for the screen to be still).
+
+| Method and path | Body | What it does |
+|---|---|---|
+| `GET /api/ui/tree?full=true&all=true&offscreen=true` | | The app in front (`app.name` null: a system surface such as the Home Screen, Control Centre, the lock screen or a system alert), `focused` (the field with the keyboard) and `elements`: `id`, `role`, `label`, `value`, `identifier`, `hint`, `frame` (`[x, y, w, h]` in points), `x`, `y` (where to touch it, as fractions for `/api/screen/input`), `parent`, and `enabled`, `selected`, `focused` when they apply. `full` waits for identifiers and hints; `all` adds the apps behind; `offscreen` keeps elements scrolled out of view |
+| `POST /api/ui/find` | `{"selector": "label~=Wi"}` | Every element the selector matches: `{"count", "matches"}` |
+| `POST /api/ui/tap` | `{"selector": "General", "long_press_ms": null, "read": true}` | Taps the one element the selector names, then reads the screen again: `{"outcome", "element", "screen_changed", "app_changed", "screen"}` |
+| `POST /api/ui/type` | `{"text": "café", "selector": "Search", "clear": false, "submit": false}` | Types into the field the selector names (tapped first) or the focused one; answers its `value` afterwards |
+| `POST /api/ui/scroll` | `{"direction": "down", "until": "Privacy", "within": null, "max": 8}` | Scrolls once, or until `until` is on screen: `{"found", "scrolls", "at_end", "element"}`. `direction` is where the content goes |
+| `POST /api/ui/wait_for` | `{"selector": "Done", "gone": false, "timeout_ms": 10000}` | Waits until the element appears (or disappears): `{"met", "waited_ms", "element"}` |
+
+**Selectors.** A plain string is a label: `General` (a row labelled `Wi-Fi, HomeNet` also matches `Wi-Fi`). Or terms joined by spaces: `label="exact"`, `label~=part` (any case), `label/regex/`, the same for `value` and `id` (an element's `id` from the tree, or the app's accessibility identifier), `role=button`, `within="<selector>"` (inside another element), `index=N` (the Nth match). The same terms work as JSON: `{"label_contains": "Wi", "role": "button"}`.
+
+**Outcomes.** Actions answer `outcome`: `done` (the input went out), `not_sent` (nothing reached the phone; HTTP 409 with `code`: `not_found`, `ambiguous`, `disabled`, `no_point`, `no_control`, `no_field`, and `candidates` to choose from) or `unknown` (HTTP 502: an error while sending, so it may or may not have happened; read the screen before trying again). `/api/screen/input` answers `"outcome": "done"` too.
+
 ## AI agents (MCP)
 
 iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server: AI agents (Claude, Codex, Cursor, Gemini, VS Code and others) get tools for everything the app does with the phone. The tools come in groups, and each name starts with its group:
@@ -132,6 +149,7 @@ iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server:
 | `device` | `device_list`, `device_connect`, `device_disconnect`, `device_mount_image`, `device_reveal_developer_mode`, `device_performance`, `device_clipboard_read`\*, `device_clipboard_write`\* |
 | `location` | `location_search`, `location_parse_link`, `location_set`, `location_clear`, `location_drive_route`, `location_play_track`, `location_playback`, `location_seek`, `location_playback_options`, `location_joystick`, `location_favourites` |
 | `screen` | `screen_start`, `screen_stop`, `screen_status`, `screen_screenshot`, `screen_tap`, `screen_long_press`, `screen_swipe`, `screen_gesture`, `screen_button`, `screen_type`, `screen_key`, `screen_refresh` |
+| `ui`\* | `ui_tree`, `ui_find`, `ui_tap`, `ui_type`, `ui_scroll`, `ui_wait_for` |
 | `apps`\* | `apps_list`, `apps_launch`, `apps_terminate` |
 
 \* Standalone app only: the browser edition doesn't offer these tools.

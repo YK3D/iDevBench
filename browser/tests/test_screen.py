@@ -164,7 +164,7 @@ def test_mirror_routes_with_the_simulator(client):
     assert client.post("/api/screen/input", json={"t": "tap", "x": 0.5, "y": 0.5}).status_code == 409
     s = client.post("/api/screen/start", json={"driver": "mock"}).json()
     assert (s["state"], s["simulated"], s["width"]) == ("on", True, 1170)
-    assert client.post("/api/screen/input", json={"t": "text", "text": "hi"}).json() == {"ok": True}
+    assert client.post("/api/screen/input", json={"t": "text", "text": "hi"}).json() == {"ok": True, "outcome": "done"}
     assert client.post("/api/screen/input", json={"t": "tap", "x": 2, "y": 0}).status_code == 400
     assert client.get("/api/screen/screenshot").status_code == 409
     # The test client sends "Host: testserver" for WebSockets unless told otherwise.

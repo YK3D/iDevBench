@@ -13,6 +13,10 @@
 //! so they are never read.
 
 use super::idev;
+use crate::ax::{
+    sub::{AxSub, ANSWER_AT_LEAST, READ_TIMEOUT, SECOND_PASS_WAIT},
+    tree::{BuildOptions, Screen},
+};
 use idevice::{
     core_device::{
         AppListEntry, AppServiceClient, DataInclusionPolicy, ImageFormat, PasteboardPayload, PasteboardServiceClient, ScreenCaptureServiceClient,
@@ -86,6 +90,8 @@ pub enum Job {
     Terminate { app: String, reply: Reply<(String, Vec<u32>)> },
     ClipboardGet(Reply<Clip>),
     ClipboardSet(Clip, Reply<()>),
+    /// The screen's elements. `fresh`: a new reading (else one at most `max_age` old will do).
+    Ui { fresh: bool, full: bool, offscreen: bool, reply: Reply<Screen> },
 }
 
 impl Job {
@@ -98,6 +104,7 @@ impl Job {
             Job::Terminate { reply, .. } => drop(reply.send(Err(e))),
             Job::ClipboardGet(r) => drop(r.send(Err(e))),
             Job::ClipboardSet(_, r) => drop(r.send(Err(e))),
+            Job::Ui { reply, .. } => drop(reply.send(Err(e))),
         }
     }
 }
@@ -141,6 +148,10 @@ impl Services {
         self.call(udid, Job::Screenshot).await
     }
 
+    pub async fn ui(&self, udid: Option<String>, fresh: bool, full: bool, offscreen: bool) -> Result<Screen, String> {
+        self.call(udid, |reply| Job::Ui { fresh, full, offscreen, reply }).await
+    }
+
     pub async fn apps(&self, udid: Option<String>, all: bool) -> Result<Vec<App>, String> {
         self.call(udid, |reply| Job::Apps { all, reply }).await
     }
@@ -151,7 +162,8 @@ fn spawn(udid: Option<String>) -> Result<mpsc::UnboundedSender<Job>, String> {
     std::thread::Builder::new()
         .name("iphone-services".into())
         .spawn(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(rt) => rt.block_on(worker(udid, rx)),
+            // The screen reader runs as a local task beside the requests.
+            Ok(rt) => tokio::task::LocalSet::new().block_on(&rt, worker(udid, rx)),
             Err(e) => tracing::warn!("device services thread: {e}"),
         })
         .map_err(|e| format!("Could not start the device services thread: {e}"))?;
@@ -204,6 +216,8 @@ fn mine(message: impl Into<String>) -> Fail {
 struct Conn {
     adapter: AdapterHandle,
     hs: RsdHandshake,
+    /// The connection to the screen-reading service, opened on the first reading.
+    ax: Option<AxSub>,
 }
 
 impl Conn {
@@ -230,7 +244,7 @@ impl Conn {
             None => format!("Could not open the developer tunnel: {e}"),
         })?;
         let hs = RsdHandshake::new(rsd).await.map_err(fr)?;
-        Ok(Conn { adapter, hs })
+        Ok(Conn { adapter, hs, ax: None })
     }
 
     /// Runs one job; false when the tunnel should be opened again.
@@ -266,6 +280,10 @@ impl Conn {
                 };
                 answer(r, clip)
             }
+            Job::Ui { fresh, full, offscreen, reply } => {
+                let screen = self.read_ui(fresh, full, offscreen).await;
+                answer(reply, screen)
+            }
             Job::ClipboardSet(clip, r) => {
                 let set = match self.port(PASTEBOARD) {
                     Ok(p) => set_clip(&self.adapter, p, &clip).await.map_err(mine),
@@ -274,6 +292,44 @@ impl Conn {
                 answer(r, set)
             }
         }
+    }
+
+    /// Reads the screen's elements: a new reading, or (`fresh` false) the latest one if it is
+    /// under 1.5 s old. `full` waits for the second pass, which adds identifiers and hints.
+    async fn read_ui(&mut self, fresh: bool, full: bool, offscreen: bool) -> Result<Screen, Fail> {
+        let opts = BuildOptions { include_offscreen: offscreen, raw: false };
+        for attempt in 0..2 {
+            if self.ax.as_ref().is_none_or(AxSub::is_closed) {
+                self.ax = None;
+                let sub = AxSub::open(&mut self.adapter, &self.hs).await.map_err(|e| mine(format!("Could not open the iPhone's screen reader: {e:#}")))?;
+                self.ax = Some(sub);
+            }
+            let Some(ax) = self.ax.as_mut() else { continue };
+            let cached = (!fresh).then(|| ax.latest()).flatten().filter(|(_, _, age)| *age <= Duration::from_millis(1500));
+            let got = match cached {
+                Some((seq, dump, _)) => Some((seq, dump)),
+                None => {
+                    let at = ax.request().map_err(|e| mine(format!("{e:#}")))?;
+                    ax.wait_arrived(at + ANSWER_AT_LEAST, READ_TIMEOUT).await
+                }
+            };
+            let Some((seq, dump)) = got else {
+                if ax.is_closed() && attempt == 0 {
+                    continue; // the connection dropped: open a new one once
+                }
+                let (empty, unparsed) = ax.counts();
+                return Err(mine(if empty > 0 {
+                    "The iPhone sent no elements for this screen. It may be locked, or the screen has none (games, video, camera): use a screenshot instead."
+                } else if unparsed > 0 {
+                    "The iPhone's answer about the screen wasn't understood. Try again."
+                } else {
+                    "The iPhone did not describe its screen in time. Try again; if it keeps happening, unlock the iPhone."
+                }));
+            };
+            let dump = if full { ax.wait_full(seq, SECOND_PASS_WAIT).await.unwrap_or(dump) } else { dump };
+            return Ok(Screen::build(&dump, opts));
+        }
+        Err(mine("The connection to the iPhone's screen reader keeps closing. Try again."))
     }
 
     fn port(&self, service: &str) -> Result<u16, Fail> {
@@ -462,15 +518,63 @@ pub async fn restore_clip(adapter: &AdapterHandle, port: u16, before: &Clip, typ
     }
 }
 
-/// The simulator's phone: a few apps that can be opened and closed, and a clipboard.
+/// The simulator's phone: a few apps that can be opened and closed, a clipboard, and screens
+/// made of elements (see `crate::ui::sim_screen`) that respond to taps and typing.
 #[derive(Default)]
 pub struct SimPhone {
     pub front: Mutex<Option<String>>,
     pub running: Mutex<Vec<String>>,
     pub clipboard: Mutex<Option<String>>,
+    /// The page of the app in front ("" its first page, "general", "search").
+    pub page: Mutex<String>,
+    pub airplane: Mutex<bool>,
+    pub search: Mutex<String>,
 }
 
 impl SimPhone {
+    /// What the simulated screen shows now.
+    pub fn screen(&self) -> Screen {
+        let front = self.front.lock().unwrap().clone();
+        let apps = Self::apps();
+        let app = front.as_ref().and_then(|id| apps.iter().find(|a| &a.bundle_id == id));
+        let page = self.page.lock().unwrap().clone();
+        crate::ui::sim_screen(app.map(|a| (a.bundle_id.as_str(), a.name.as_str())), &page, *self.airplane.lock().unwrap(), &self.search.lock().unwrap())
+    }
+
+    /// A tap on `el` of the simulated screen.
+    pub fn press(&self, el: &crate::ax::tree::Element) {
+        let front = self.front.lock().unwrap().clone();
+        match (front.is_some(), el.id.as_str()) {
+            (false, id) if id.starts_with("icon") => {
+                if let Some(name) = &el.label {
+                    let _ = self.launch(name);
+                }
+            }
+            (true, "general") => *self.page.lock().unwrap() = "general".into(),
+            (true, "back") => self.page.lock().unwrap().clear(),
+            (true, "search") => *self.page.lock().unwrap() = "search".into(),
+            (true, "airplane") => {
+                let mut on = self.airplane.lock().unwrap();
+                *on = !*on;
+            }
+            (true, "done") => self.home(),
+            _ => {}
+        }
+    }
+
+    /// Typing goes into the search field when it is focused.
+    pub fn type_text(&self, text: &str) {
+        if self.front.lock().unwrap().is_some() && *self.page.lock().unwrap() == "search" {
+            self.search.lock().unwrap().push_str(text);
+        }
+    }
+
+    /// Back to the Home Screen (the app keeps running).
+    pub fn home(&self) {
+        *self.front.lock().unwrap() = None;
+        self.page.lock().unwrap().clear();
+    }
+
     pub fn apps() -> Vec<App> {
         [
             ("com.apple.mobilesafari", "Safari"),
@@ -499,6 +603,7 @@ impl SimPhone {
             running.push(id.clone());
         }
         *self.front.lock().unwrap() = Some(id.clone());
+        self.page.lock().unwrap().clear();
         let pid = 500 + running.iter().position(|r| *r == id).unwrap_or(0) as u32;
         Ok((id, pid))
     }

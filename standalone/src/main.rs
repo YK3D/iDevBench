@@ -7,6 +7,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ax;
 mod device;
 mod feature_tests;
 mod geo;
@@ -19,6 +20,7 @@ mod profile;
 mod routing;
 mod server;
 mod store;
+mod ui;
 mod updater;
 
 use std::net::SocketAddr;

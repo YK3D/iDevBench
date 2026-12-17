@@ -93,27 +93,35 @@ impl AppState {
             .iter()
             .find(|t| t.id == id)
             .map(|t| (t.tl.clone(), t.name.clone(), t.waypoints.clone(), t.exportable))
-            .ok_or(ApiError(404, "That route is no longer in memory. Build it again.".into()))
+            .ok_or(ApiError(404, "That route is no longer in memory. Build it again.".into(), None))
     }
 }
 
 // ---------------------------------------------------------------- errors
 #[derive(Debug)]
-pub struct ApiError(pub u16, pub String);
+pub struct ApiError(pub u16, pub String, pub Option<Value>);
+
+impl ApiError {
+    /// An error with more than a message (`detail` must be in `body`).
+    fn with_body(status: u16, body: Value) -> Self {
+        ApiError(status, body["detail"].as_str().unwrap_or_default().to_string(), Some(body))
+    }
+}
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (StatusCode::from_u16(self.0).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"detail": self.1}))).into_response()
+        let body = self.2.unwrap_or_else(|| json!({"detail": self.1}));
+        (StatusCode::from_u16(self.0).unwrap_or(StatusCode::BAD_REQUEST), Json(body)).into_response()
     }
 }
 fn bad(e: impl Into<String>) -> ApiError {
-    ApiError(400, e.into())
+    ApiError(400, e.into(), None)
 }
 fn dev(e: impl Into<String>) -> ApiError {
-    ApiError(409, e.into())
+    ApiError(409, e.into(), None)
 }
 fn upstream(e: impl Into<String>) -> ApiError {
-    ApiError(502, e.into())
+    ApiError(502, e.into(), None)
 }
 type R = Result<Json<Value>, ApiError>;
 
@@ -175,6 +183,12 @@ pub fn router(app: App) -> Router {
         .route("/api/screen/save", post(screen_save).layer(DefaultBodyLimit::max(2 << 30)))
         .route("/api/screen/perf", get(screen_perf))
         .route("/api/doctor", get(doctor))
+        .route("/api/ui/tree", get(ui_tree))
+        .route("/api/ui/find", post(ui_find))
+        .route("/api/ui/tap", post(ui_tap))
+        .route("/api/ui/type", post(ui_type))
+        .route("/api/ui/scroll", post(ui_scroll))
+        .route("/api/ui/wait_for", post(ui_wait_for))
         .route("/api/apps", get(apps_list))
         .route("/api/apps/launch", post(apps_launch))
         .route("/api/apps/terminate", post(apps_terminate))
@@ -245,8 +259,8 @@ async fn screen_stop(State(app): State<App>) -> R {
 async fn screen_input(State(app): State<App>, Json(b): Json<Value>) -> R {
     let input = crate::screen::parse_input(&b).map_err(bad)?;
     Ok(Json(match app.screen.input(input).await.map_err(dev)? {
-        Some(note) => json!({"ok": true, "note": note}),
-        None => json!({"ok": true}),
+        Some(note) => json!({"ok": true, "outcome": "done", "note": note}),
+        None => json!({"ok": true, "outcome": "done"}),
     }))
 }
 
@@ -274,6 +288,320 @@ async fn phone(app: &App) -> (bool, Option<String>) {
     };
     let s = app.screen.status();
     (kind == DriverKind::Mock || (s.simulated && s.state == "on"), udid)
+}
+
+// ---------------------------------------------------------------- the screen as elements
+
+/// Reads the screen: the simulator's, or the phone's through its accessibility service (no
+/// mirroring needed). Also answers which way the screen is turned, when that is known (it comes
+/// from mirroring).
+async fn ui_screen(app: &App, fresh: bool, full: bool, offscreen: bool) -> Result<(crate::ax::tree::Screen, Option<u16>, bool), ApiError> {
+    let (simulated, udid) = phone(app).await;
+    if simulated {
+        return Ok((app.sim_phone.screen(), Some(0), true));
+    }
+    let screen = app.services.ui(udid, fresh, full, offscreen).await.map_err(dev)?;
+    let s = app.screen.status();
+    let rotation = (s.state == "on").then_some(s.rotation);
+    Ok((screen, rotation, false))
+}
+
+fn selector_of(b: &Value, key: &str) -> Result<crate::ax::selector::Selector, ApiError> {
+    let v = b.get(key).filter(|v| !v.is_null()).ok_or_else(|| bad(format!("'{key}' is missing: the element's label, or a selector such as `label~=Wi role=button`")))?;
+    crate::ax::selector::Selector::from_value(v).map_err(|e| bad(format!("{e:#}")))
+}
+
+/// An action that went nowhere: nothing reached the phone.
+fn not_sent(code: &str, message: impl Into<String>, candidates: Vec<Value>) -> ApiError {
+    let message = message.into();
+    let mut body = json!({"detail": message, "outcome": "not_sent", "code": code});
+    if !candidates.is_empty() {
+        body["candidates"] = json!(candidates);
+    }
+    ApiError::with_body(409, body)
+}
+
+#[derive(Deserialize, Default)]
+struct UiTreeQ {
+    all: Option<String>,
+    offscreen: Option<String>,
+    full: Option<String>,
+}
+
+fn flag(v: &Option<String>) -> bool {
+    matches!(v.as_deref(), Some("1" | "true"))
+}
+
+/// The screen's elements: role, label, value, frame and where to touch each (`x`, `y`).
+async fn ui_tree(State(app): State<App>, Query(q): Query<UiTreeQ>) -> R {
+    let (mut screen, rotation, _) = ui_screen(&app, true, flag(&q.full), flag(&q.offscreen)).await?;
+    if !flag(&q.all) {
+        screen.retain_front_app();
+    }
+    Ok(Json(crate::ui::view(&screen, rotation)))
+}
+
+/// Every element a selector matches.
+async fn ui_find(State(app): State<App>, Json(b): Json<Value>) -> R {
+    let sel = selector_of(&b, "selector")?;
+    let (screen, rotation, _) = ui_screen(&app, true, sel.needs_identifier(), false).await?;
+    let found: Vec<Value> = sel.find(&screen).into_iter().take(50).map(|e| crate::ui::element_json(&screen, e, rotation)).collect();
+    Ok(Json(json!({"count": found.len(), "matches": found})))
+}
+
+/// The one element a request names, or why there isn't one.
+fn ui_target<'a>(screen: &'a crate::ax::tree::Screen, sel: &crate::ax::selector::Selector, rotation: Option<u16>) -> Result<(&'a crate::ax::tree::Element, (f64, f64)), ApiError> {
+    let el = crate::ui::resolve(screen, sel, rotation).map_err(|n| not_sent(n.code, n.message, n.candidates))?;
+    if !el.enabled {
+        return Err(not_sent("disabled", format!("'{}' is disabled (greyed out), so it wasn't touched.", el.label.as_deref().unwrap_or(&el.id)), vec![crate::ui::element_json(screen, el, rotation)]));
+    }
+    let point = crate::ui::tap_point(screen, el, rotation).ok_or_else(|| {
+        not_sent("no_point", "Can't tell where this element is on the screen (it has no frame, or the iPhone is turned and mirroring is off).", vec![])
+    })?;
+    Ok((el, point))
+}
+
+/// Sends one input to the phone; an error after it may have gone out is `unknown`.
+async fn ui_send(app: &App, input: crate::screen::Input) -> Result<Option<String>, ApiError> {
+    if app.screen.status().state != "on" {
+        return Err(not_sent("no_control", "Touches and keys need screen mirroring on (iOS 27 or newer): use screen_start first.", vec![]));
+    }
+    app.screen.input(input).await.map_err(|e| {
+        ApiError::with_body(
+            502,
+            json!({"detail": format!("{e} The input may or may not have reached the iPhone: read the screen before trying again."), "outcome": "unknown"}),
+        )
+    })
+}
+
+fn frac(v: f64) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+/// What changed after an action: a fresh reading compared with the one before.
+async fn ui_after(app: &App, before: &crate::ax::tree::Screen, read: bool) -> Value {
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await; // let the tap land and the screen start moving
+    match ui_screen(app, true, false, false).await {
+        Ok((mut after, rotation, _)) => {
+            let front = |s: &crate::ax::tree::Screen| s.apps.first().map(|a| a.pid);
+            let mut v = json!({
+                "screen_changed": before.signature() != after.signature(),
+                "app_changed": front(before) != front(&after),
+            });
+            if read {
+                after.retain_front_app();
+                v["screen"] = crate::ui::view(&after, rotation);
+            }
+            v
+        }
+        Err(e) => json!({"screen_changed": null, "app_changed": null, "after_error": e.1}),
+    }
+}
+
+#[derive(Deserialize)]
+struct UiTapIn {
+    #[serde(default)]
+    long_press_ms: Option<u64>,
+    /// Answer the screen as it is after the tap (default true).
+    #[serde(default)]
+    read: Option<bool>,
+}
+
+/// Touches the element a selector names, then reports what changed. `outcome`: `done` (the tap
+/// went out), `not_sent` (nothing reached the phone: no such element, several, disabled, no
+/// mirroring) or `unknown` (an error while sending: look before trying again).
+async fn ui_tap(State(app): State<App>, Json(b): Json<Value>) -> R {
+    let sel = selector_of(&b, "selector")?;
+    let opts: UiTapIn = serde_json::from_value(b.clone()).map_err(|e| bad(e.to_string()))?;
+    let (screen, rotation, simulated) = ui_screen(&app, true, sel.needs_identifier(), false).await?;
+    let (el, (x, y)) = ui_target(&screen, &sel, rotation)?;
+    let element = crate::ui::element_json(&screen, el, rotation);
+    if simulated {
+        app.sim_phone.press(el);
+    } else {
+        let input = match opts.long_press_ms {
+            Some(ms) => crate::screen::Input::LongPress { x: frac(x), y: frac(y), ms: ms.clamp(300, 5000) },
+            None => crate::screen::Input::Tap { x: frac(x), y: frac(y) },
+        };
+        ui_send(&app, input).await?;
+    }
+    let mut out = json!({"outcome": "done", "element": element});
+    if let Value::Object(after) = ui_after(&app, &screen, opts.read.unwrap_or(true)).await {
+        out.as_object_mut().unwrap().extend(after);
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct UiTypeIn {
+    text: String,
+    #[serde(default)]
+    clear: bool,
+    #[serde(default)]
+    submit: bool,
+}
+
+/// Types into a field: the one a selector names (touched first), else the focused one. `clear`
+/// selects what is there and deletes it first; `submit` presses Return. Answers what the field
+/// holds afterwards (`value`), as the app shows it: apps format, mask and correct text.
+async fn ui_type(State(app): State<App>, Json(b): Json<Value>) -> R {
+    let opts: UiTypeIn = serde_json::from_value(b.clone()).map_err(|e| bad(e.to_string()))?;
+    if opts.text.chars().count() > 2000 {
+        return Err(bad("Up to 2000 characters at a time."));
+    }
+    let sel = match b.get("selector").filter(|v| !v.is_null()) {
+        Some(_) => Some(selector_of(&b, "selector")?),
+        None => None,
+    };
+    let (screen, rotation, simulated) = ui_screen(&app, true, sel.as_ref().is_some_and(|s| s.needs_identifier()), false).await?;
+    let field = match &sel {
+        Some(sel) => {
+            let (el, (x, y)) = ui_target(&screen, sel, rotation)?;
+            if simulated {
+                app.sim_phone.press(el);
+            } else {
+                ui_send(&app, crate::screen::Input::Tap { x: frac(x), y: frac(y) }).await?;
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await; // the keyboard comes up
+            }
+            Some(el.clone())
+        }
+        None => match screen.elements.iter().find(|e| e.focused) {
+            Some(el) => Some(el.clone()),
+            None if simulated => None,
+            None => return Err(not_sent("no_field", "No text field is focused. Name the field with selector, or tap it first.", vec![])),
+        },
+    };
+    let mut note = None;
+    if simulated {
+        app.sim_phone.type_text(&opts.text);
+    } else {
+        use crate::screen::Input::Key;
+        if opts.clear {
+            ui_send(&app, Key { usage: 4, down: None, command: true }).await?; // ⌘A
+            ui_send(&app, Key { usage: 42, down: None, command: false }).await?; // Delete
+        }
+        if !opts.text.is_empty() {
+            note = ui_send(&app, crate::screen::Input::Text(opts.text.clone())).await?;
+        }
+        if opts.submit {
+            ui_send(&app, Key { usage: 40, down: None, command: false }).await?; // Return
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut out = json!({"outcome": "done"});
+    if let Ok((after, rotation, _)) = ui_screen(&app, true, false, false).await {
+        let now = field.as_ref().and_then(|f| after.by_id(&f.id)).or_else(|| after.elements.iter().find(|e| e.focused));
+        if let Some(el) = now {
+            out["value"] = json!(el.value);
+            out["field"] = crate::ui::element_json(&after, el, rotation);
+        }
+    }
+    if let Some(n) = note {
+        out["note"] = json!(n);
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct UiScrollIn {
+    direction: String,
+    #[serde(default)]
+    max: Option<u32>,
+}
+
+/// Scrolls the screen (or the element `within` names) once, or until the element `until` names
+/// shows up. `direction` is where the content goes: `down` shows what is below.
+async fn ui_scroll(State(app): State<App>, Json(b): Json<Value>) -> R {
+    let opts: UiScrollIn = serde_json::from_value(b.clone()).map_err(|e| bad(e.to_string()))?;
+    let (fu, fv, tu, tv) = match opts.direction.as_str() {
+        "down" => (0.5, 0.75, 0.5, 0.3),
+        "up" => (0.5, 0.3, 0.5, 0.75),
+        "right" => (0.8, 0.5, 0.2, 0.5),
+        "left" => (0.2, 0.5, 0.8, 0.5),
+        _ => return Err(bad("direction must be up, down, left or right")),
+    };
+    let until = match b.get("until").filter(|v| !v.is_null()) {
+        Some(_) => Some(selector_of(&b, "until")?),
+        None => None,
+    };
+    let within = match b.get("within").filter(|v| !v.is_null()) {
+        Some(_) => Some(selector_of(&b, "within")?),
+        None => None,
+    };
+    let max = opts.max.unwrap_or(if until.is_some() { 8 } else { 1 }).clamp(1, 30);
+    let full = until.as_ref().is_some_and(|s| s.needs_identifier());
+    let (mut screen, mut rotation, simulated) = ui_screen(&app, true, full, false).await?;
+    let mut scrolls = 0;
+    loop {
+        if let Some(u) = &until {
+            if let Ok(el) = crate::ui::resolve(&screen, u, rotation) {
+                return Ok(Json(json!({"outcome": "done", "found": true, "scrolls": scrolls, "element": crate::ui::element_json(&screen, el, rotation)})));
+            }
+        }
+        if scrolls >= max {
+            break;
+        }
+        // The area to swipe in: the container, or the app's whole screen.
+        let area = match &within {
+            Some(w) => crate::ui::resolve(&screen, w, rotation).map_err(|n| not_sent(n.code, n.message, n.candidates))?,
+            None => screen.elements.iter().find(|e| e.role == "application").ok_or_else(|| not_sent("empty", "The screen has no elements to scroll.", vec![]))?,
+        };
+        let f = area.frame.ok_or_else(|| not_sent("no_point", "The area to scroll has no frame.", vec![]))?;
+        let at = |u: f64, v: f64| crate::ui::point_on(&screen, area, (f.x + f.w * u, f.y + f.h * v), rotation);
+        let (Some((x1, y1)), Some((x2, y2))) = (at(fu, fv), at(tu, tv)) else {
+            return Err(not_sent("no_point", "Can't tell where to swipe (the iPhone is turned and mirroring is off).", vec![]));
+        };
+        if !simulated {
+            ui_send(&app, crate::screen::Input::Swipe { x1: frac(x1), y1: frac(y1), x2: frac(x2), y2: frac(y2), ms: 300 }).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await; // let it coast
+        }
+        scrolls += 1;
+        let before = screen.signature();
+        (screen, rotation, _) = ui_screen(&app, true, full, false).await?;
+        if screen.signature() == before {
+            return Ok(Json(json!({"outcome": "done", "found": until.is_none(), "scrolls": scrolls, "at_end": true})));
+        }
+    }
+    let found = until.is_none();
+    let mut out = json!({"outcome": "done", "found": found, "scrolls": scrolls});
+    if !found {
+        out["note"] = json!(format!("Not found after {scrolls} scrolls."));
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct UiWaitIn {
+    #[serde(default)]
+    gone: bool,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+/// Waits until an element appears (or, with `gone`, disappears). Each look takes about a second.
+async fn ui_wait_for(State(app): State<App>, Json(b): Json<Value>) -> R {
+    let sel = selector_of(&b, "selector")?;
+    let opts: UiWaitIn = serde_json::from_value(b.clone()).map_err(|e| bad(e.to_string()))?;
+    let limit = std::time::Duration::from_millis(opts.timeout_ms.unwrap_or(10_000).clamp(500, 30_000));
+    let started = std::time::Instant::now();
+    loop {
+        let (screen, rotation, simulated) = ui_screen(&app, true, sel.needs_identifier(), false).await?;
+        let found = sel.find(&screen);
+        if found.is_empty() == opts.gone {
+            let mut out = json!({"met": true, "waited_ms": started.elapsed().as_millis() as u64});
+            if let Some(el) = found.first() {
+                out["element"] = crate::ui::element_json(&screen, el, rotation);
+            }
+            return Ok(Json(out));
+        }
+        if started.elapsed() >= limit {
+            let what = if opts.gone { "is still there" } else { "did not appear" };
+            return Ok(Json(json!({"met": false, "waited_ms": started.elapsed().as_millis() as u64, "note": format!("{} {what} within {} s.", sel.describe(), limit.as_secs())})));
+        }
+        if simulated {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
 }
 
 /// Setup checks for the iPhone, each with what to do when it fails.
@@ -728,7 +1056,11 @@ async fn mcp_run(app: &App, tool: &Value, mut args: serde_json::Map<String, Valu
         }
         let v: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
         if !status.is_success() {
-            return Err(v["detail"].as_str().map(String::from).unwrap_or_else(|| format!("HTTP {}: {}", status.as_u16(), v)));
+            let Some(detail) = v["detail"].as_str() else { return Err(format!("HTTP {}: {}", status.as_u16(), v)) };
+            // Errors that say more (an action's outcome, candidates to choose from) pass it on.
+            let mut more = v.as_object().cloned().unwrap_or_default();
+            more.remove("detail");
+            return Err(if more.is_empty() { detail.to_string() } else { format!("{detail}\n{}", Value::Object(more)) });
         }
         answers.push(v);
     }
@@ -867,7 +1199,7 @@ async fn offline_cancel(State(app): State<App>) -> R {
 
 async fn offline_delete(State(app): State<App>, Path(id): Path<String>) -> R {
     let off = app.offline.clone();
-    tokio::task::spawn_blocking(move || off.delete_area(&id)).await.map_err(|e| ApiError(500, e.to_string()))?.map_err(|e| ApiError(404, e))?;
+    tokio::task::spawn_blocking(move || off.delete_area(&id)).await.map_err(|e| ApiError(500, e.to_string(), None))?.map_err(|e| ApiError(404, e, None))?;
     Ok(Json(app.offline.status()))
 }
 
@@ -882,7 +1214,7 @@ fn ft_error(e: String) -> ApiError {
     } else {
         502
     };
-    ApiError(code, e)
+    ApiError(code, e, None)
 }
 
 async fn ft_list(State(app): State<App>) -> R {
@@ -1024,7 +1356,7 @@ struct ClearQ {
 async fn mirror_remove(State(app): State<App>, Path(udid): Path<String>, Query(q): Query<ClearQ>) -> R {
     let mut d = app.devices.lock().await;
     if !d.remove_mirror(&udid, q.clear.unwrap_or(true)).await {
-        return Err(ApiError(404, "That iPhone doesn't follow the main one.".into()));
+        return Err(ApiError(404, "That iPhone doesn't follow the main one.".into(), None));
     }
     Ok(Json(json!({"mirrors": d.mirrors_json()})))
 }
@@ -1146,7 +1478,7 @@ impl SettingsIn {
             && self.speed_factor > 0.1
             && self.speed_factor <= 3.0
             && self.lateral_accel_ms2.map(|a| a > 0.1 && a <= 10.0).unwrap_or(true);
-        if ok { Ok(()) } else { Err(ApiError(422, "settings: a value is out of range".into())) }
+        if ok { Ok(()) } else { Err(ApiError(422, "settings: a value is out of range".into(), None)) }
     }
     fn profile(&self) -> ProfileSettings {
         ProfileSettings {
@@ -1253,10 +1585,10 @@ fn leg_verb(mode: &str, provider: &str) -> &'static str {
 fn check_route_in(b: &RouteIn) -> Result<(), ApiError> {
     b.settings.validate()?;
     if b.waypoints.len() < 2 || b.waypoints.len() > 500 {
-        return Err(ApiError(422, "waypoints: need 2 to 500 checkpoints".into()));
+        return Err(ApiError(422, "waypoints: need 2 to 500 checkpoints".into(), None));
     }
     if b.alternatives > routing::MAX_ALTERNATIVES {
-        return Err(ApiError(422, format!("alternatives: 0 to {}", routing::MAX_ALTERNATIVES)));
+        return Err(ApiError(422, format!("alternatives: 0 to {}", routing::MAX_ALTERNATIVES), None));
     }
     Ok(())
 }
@@ -1279,7 +1611,7 @@ async fn build_route_core(app: App, mut b: RouteIn, progress: Progress) -> Resul
     for w in &b.waypoints {
         geo::validate_latlon(w.lat, w.lon).map_err(bad)?;
         if w.dwell_s < 0.0 || w.dwell_s > 86400.0 || w.speed_kmh.map(|s| !(0.0..=5000.0).contains(&s)).unwrap_or(false) {
-            return Err(ApiError(422, "waypoint speed or wait is out of range".into()));
+            return Err(ApiError(422, "waypoint speed or wait is out of range".into(), None));
         }
     }
     let key = if b.provider == "google" {
@@ -1385,7 +1717,7 @@ async fn build_route_core(app: App, mut b: RouteIn, progress: Progress) -> Resul
             }
         })
         .await
-        .map_err(|e| ApiError(500, format!("Building the route failed: {e}")))?
+        .map_err(|e| ApiError(500, format!("Building the route failed: {e}"), None))?
         .map_err(bad)?;
         progress(q0 + (q1 - q0) * 0.8, &format!("Calculating the ETA{which}"), q1);
         let extra = json!({
@@ -1452,7 +1784,7 @@ async fn build_route(State(app): State<App>, Query(q): Query<BuildQ>, Json(b): J
     let task = tokio::spawn(async move {
         let line = match build_route_core(app, b, progress).await {
             Ok(v) => json!({"type": "result", "data": v}),
-            Err(ApiError(status, detail)) => json!({"type": "error", "status": status, "detail": detail}),
+            Err(ApiError(status, detail, _)) => json!({"type": "error", "status": status, "detail": detail}),
         };
         let _ = tx.send(line);
     });
@@ -1481,7 +1813,7 @@ async fn gpx_import(mut mp: Multipart) -> R {
         let filename = field.file_name().unwrap_or("upload.gpx").to_string();
         let data = field.bytes().await.map_err(|e| bad(e.to_string()))?;
         if data.len() > 20 * 1024 * 1024 {
-            return Err(ApiError(413, "GPX file is larger than 20 MB".into()));
+            return Err(ApiError(413, "GPX file is larger than 20 MB".into(), None));
         }
         let text = String::from_utf8_lossy(&data);
         let tracks = gpx::parse_gpx(text.trim_start_matches('\u{feff}')).map_err(bad)?;
@@ -1523,7 +1855,7 @@ fn track_name() -> String {
 async fn gpx_timeline(State(app): State<App>, Json(b): Json<TrackIn>) -> R {
     b.settings.validate()?;
     if b.points.is_empty() || b.points.len() > 500_000 || !(b.cruise_kmh > 0.0 && b.cruise_kmh <= 5000.0) {
-        return Err(ApiError(422, "points or speed out of range".into()));
+        return Err(ApiError(422, "points or speed out of range".into(), None));
     }
     for (lat, lon, _) in &b.points {
         geo::validate_latlon(*lat, *lon).map_err(bad)?;
@@ -1574,6 +1906,7 @@ async fn gpx_export(State(app): State<App>, Path(tid): Path<String>, Query(q): Q
             "Routes from Google cannot be saved as GPX (Google's terms restrict storing Routes API content). \
              Switch the route to OpenStreetMap routing to export it."
                 .into(),
+            None,
         ));
     }
     if tl.duration() / interval > 1_000_000.0 {
@@ -1602,7 +1935,7 @@ async fn player_action(State(app): State<App>, Path(action): Path<String>) -> R 
         "continue" => app.player.continue_().await.map_err(dev)?,
         "stop" => app.player.stop().await,
         "unload" => app.player.unload().await,
-        _ => return Err(ApiError(404, "unknown action".into())),
+        _ => return Err(ApiError(404, "unknown action".into(), None)),
     }
     Ok(Json(app.player.status()))
 }
@@ -1669,8 +2002,8 @@ async fn update_install(State(app): State<App>) -> R {
         return Err(dev("No downloaded update is ready. Press 'Check for updates' first."));
     }
     app.player.stop().await;
-    if !app.updater.swap_in_staged().map_err(|e| ApiError(500, e))? {
-        return Err(ApiError(500, "Could not install the update".into()));
+    if !app.updater.swap_in_staged().map_err(|e| ApiError(500, e, None))? {
+        return Err(ApiError(500, "Could not install the update".into(), None));
     }
     app.restart_requested.store(true, std::sync::atomic::Ordering::SeqCst);
     let a = app.clone();
@@ -1706,7 +2039,7 @@ async fn parse_link(Json(b): Json<LinkIn>) -> R {
         }
         first = false;
         let res = routing::geocode(&st.query, 1).await.map_err(upstream)?;
-        let r = res.first().ok_or(ApiError(404, format!("Could not find '{}' on the map", st.query)))?;
+        let r = res.first().ok_or(ApiError(404, format!("Could not find '{}' on the map", st.query), None))?;
         st.lat = r["lat"].as_f64();
         st.lon = r["lon"].as_f64();
         if st.name.is_empty() {
@@ -2035,6 +2368,52 @@ mod tests {
         assert_eq!(send("POST", "/api/clipboard", json!({"text": "a", "image": "b"})).await, StatusCode::BAD_REQUEST);
         assert_eq!(send("POST", "/api/clipboard", json!({"image": "aGVsbG8="})).await, StatusCode::BAD_REQUEST);
         assert_eq!(send("POST", "/api/apps/launch", json!({})).await, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn mcp_reads_and_drives_the_screen_by_element() {
+        let a = app();
+        let call = |name: &'static str, args: Value| {
+            let a = a.clone();
+            async move { mcp_rpc(&a, None, "tools/call", json!({"name": name, "arguments": args})).await["result"].clone() }
+        };
+        let ok = |r: &Value| assert!(r["isError"].is_null(), "{r}");
+        ok(&call("device_connect", json!({"driver": "mock"})).await);
+        let home = call("ui_tree", json!({})).await;
+        ok(&home);
+        assert!(home["structuredContent"]["app"]["name"].is_null(), "the Home Screen is the system's: {home}");
+        let icons = home["structuredContent"]["elements"].as_array().unwrap();
+        assert!(icons.iter().any(|e| e["label"] == "Settings" && e["x"].as_f64().is_some_and(|x| x > 0.0 && x < 1.0)));
+
+        let opened = call("ui_tap", json!({"selector": "Settings"})).await;
+        ok(&opened);
+        let o = &opened["structuredContent"];
+        assert_eq!((o["outcome"].as_str(), o["app_changed"].as_bool(), o["screen"]["app"]["name"].as_str()), (Some("done"), Some(true), Some("Settings")), "{o}");
+        let general = call("ui_tap", json!({"selector": "label=General role=button"})).await;
+        assert_eq!(general["structuredContent"]["screen_changed"], true);
+        assert!(general["structuredContent"]["screen"]["elements"].as_array().unwrap().iter().any(|e| e["role"] == "header" && e["label"] == "General"));
+        ok(&call("ui_tap", json!({"selector": "Settings", "read": false})).await); // the back button
+
+        let many = call("ui_tap", json!({"selector": "role=button"})).await;
+        let text = many["content"][0]["text"].as_str().unwrap();
+        assert!(many["isError"].as_bool().unwrap() && text.contains("\"outcome\":\"not_sent\"") && text.contains("\"candidates\""), "{text}");
+        let missing = call("ui_tap", json!({"selector": "Bluetooth"})).await;
+        assert!(missing["content"][0]["text"].as_str().unwrap().contains("not_found"));
+
+        ok(&call("ui_tap", json!({"selector": "Airplane Mode"})).await);
+        let on = call("ui_find", json!({"selector": "role=switch value=1"})).await;
+        assert_eq!(on["structuredContent"]["count"], 1, "{on}");
+        let typed = call("ui_type", json!({"selector": "Search", "text": "Wi-Fi ✓"})).await;
+        assert_eq!(typed["structuredContent"]["value"], "Wi-Fi ✓", "{typed}");
+        assert_eq!(call("ui_wait_for", json!({"selector": "General"})).await["structuredContent"]["met"], true);
+        let gone = call("ui_wait_for", json!({"selector": "Bluetooth", "timeout_ms": 500})).await;
+        assert_eq!(gone["structuredContent"]["met"], false);
+        let found = call("ui_scroll", json!({"direction": "down", "until": "Privacy & Security"})).await;
+        assert_eq!((found["structuredContent"]["found"].as_bool(), found["structuredContent"]["scrolls"].as_u64()), (Some(true), Some(0)));
+        let end = call("ui_scroll", json!({"direction": "down", "until": "Bluetooth"})).await;
+        assert_eq!((end["structuredContent"]["found"].as_bool(), end["structuredContent"]["at_end"].as_bool()), (Some(false), Some(true)), "{end}");
+        let identified = call("ui_find", json!({"selector": "id=com.apple.settings.wifi"})).await;
+        assert_eq!(identified["structuredContent"]["matches"][0]["label"], "Wi-Fi, HomeNet");
     }
 
     #[tokio::test]

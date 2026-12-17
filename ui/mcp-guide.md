@@ -12,8 +12,16 @@ The `idevbench` tools control a real iPhone connected to this computer, through 
 ## Screen (iOS 27 and newer)
 
 1. `screen_status`; if it isn't `on`, `screen_start`. If that fails (locked phone, no Developer Mode, older iOS, Camera or a recording app open), tell the user what the error says.
-2. Work in a loop: `screen_screenshot`, decide one action, do it, `screen_screenshot` again. Use `wait` (500-2000 ms) after opening an app, navigating or submitting. Never chain several taps blind.
+2. Work in a loop: look, decide one action, do it, look again. Use `wait` (500-2000 ms) after opening an app, navigating or submitting. Never chain several taps blind.
 3. If nothing changed, the tap missed or the app is busy: wait once, then retry with an adjusted position. Don't repeat the same miss more than twice. If screenshots stop changing at all, `screen_refresh`.
+
+**With the `ui_*` tools (standalone app), read and act by element:**
+
+- Look with `ui_tree`: the app in front and its elements (role, label, value, `x`/`y` to touch). It is more exact than a screenshot and costs fewer tokens. If it has no elements (a game, video, the camera) or the layout matters, use `screen_screenshot`.
+- Act with `ui_tap`, `ui_type`, `ui_scroll` (with `until` to find something in a long list) and `ui_wait_for` (loading screens). Name elements by label (`"General"`, `"label~=Wi-Fi"`), adding `role=`, `within=` or `index=` when several match. Several matches or none is an error listing the candidates: pick one, never guess.
+- Read each answer's `outcome`: `done` (sent; `screen_changed` and `app_changed` say what happened, `screen` is the new reading), `not_sent` (nothing reached the phone), `unknown` (it may or may not have happened: read the screen before trying again; never resend a message, purchase or post on `unknown`).
+- `app.name` null means one of the system's surfaces is in front: the Home Screen, Control Centre, the lock screen, or a system alert (for example a permission prompt). Banners and notifications may not show in the tree; take a screenshot if a tap seems blocked.
+- Don't type passwords or codes the user hasn't given you, and confirm with the user before sending, buying, deleting or posting anything.
 
 Positions are fractions of the screenshot: `x = pixel x / width`, `y = pixel y / height` (0,0 top left). Aim for the centre of a control. Avoid the top ~5% (status bar) and bottom ~3% (home indicator) unless you mean a system gesture.
 

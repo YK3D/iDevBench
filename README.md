@@ -100,7 +100,7 @@ Both update themselves. Copies installed under the old names (`LocationSpooferSt
 
 ## AI agents
 
-Let an AI agent use your iPhone while iDevBench is open: it can see the screen, tap and type, set the location and drive routes.
+Let an AI agent use your iPhone while iDevBench is open: it can see the screen, read its buttons and text, tap and type, open apps, set the location and drive routes.
 
 <table align="center"><tr>
 <td align="center" valign="top" width="120"><img src="docs/logos/claude.svg" width="36" height="36" alt=""><br>Claude Code<br>Claude Desktop</td>
