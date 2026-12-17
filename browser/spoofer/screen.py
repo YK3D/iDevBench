@@ -427,7 +427,8 @@ def _stream_config(answer: Any) -> tuple[int, int, int]:
 
 
 def _status(**kw) -> dict:
-    s = {"state": "off", "error": None, "simulated": False, "width": None, "height": None, "audio": False, "note": None,
+    s = {"state": "off", "error": None, "simulated": False, "width": None, "height": None,
+         "stream_width": None, "stream_height": None, "audio": False, "note": None,
          "rotation": 0, "device_name": None, "ios": None}
     s.update(kw)
     return s
@@ -497,7 +498,8 @@ class Screen:
         self._set(session)
         if simulated:
             self._live = None
-            self._set(session, state="on", width=1170, height=2532, device_name="Simulated iPhone", ios="27.0",
+            self._set(session, state="on", width=1170, height=2532, stream_width=1170, stream_height=2532,
+                      device_name="Simulated iPhone", ios="27.0",
                       note="Simulator: there is no real screen; input is accepted and ignored.")
             return dict(self.status)
         ready: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -682,16 +684,41 @@ def memory(sys_values: dict) -> tuple[Optional[float], Optional[float]]:
     return used, total
 
 
+def _chosen_display(info: Any) -> dict:
+    """The display a ``getdisplayinfo`` answer is about: the built-in one in use, else the primary one."""
+    displays = info.get("displays", []) if isinstance(info, dict) else []
+    displays = [d for d in displays if isinstance(d, dict)]
+    built_in = [d for d in displays if not d.get("external")]
+    return (next((d for d in built_in if d.get("active")), None)
+            or next((d for d in built_in if d.get("backlightState", "off") != "off"), None)
+            or next((d for d in displays if d.get("primary")), None)
+            or (displays[0] if displays else {}))
+
+
 def display_rotation(info: Any) -> int:
     """Clockwise degrees (0, 90, 180, 270) that turn the streamed picture upright, from a
-    ``getdisplayinfo`` answer: the built-in display in use, else the primary one."""
-    displays = info.get("displays", []) if isinstance(info, dict) else []
-    built_in = [d for d in displays if not d.get("external")]
-    chosen = (next((d for d in built_in if d.get("active")), None)
-              or next((d for d in built_in if d.get("backlightState", "off") != "off"), None)
-              or next((d for d in displays if d.get("primary")), None)
-              or (displays[0] if displays else {}))
-    return {"rot90": 90, "rot180": 180, "rot270": 270}.get(chosen.get("currentOrientation"), 0)
+    ``getdisplayinfo`` answer."""
+    return {"rot90": 90, "rot180": 180, "rot270": 270}.get(_chosen_display(info).get("currentOrientation"), 0)
+
+
+def display_size(info: Any) -> Optional[tuple[int, int]]:
+    """The screen's size in pixels from a ``getdisplayinfo`` answer: the display's ``bounds``
+    (points, ``[[x, y], [w, h]]``) times its ``pointScale``."""
+    d = _chosen_display(info)
+    num = (int, float)
+    scale, bounds = d.get("pointScale"), d.get("bounds")
+    if not isinstance(scale, num) or isinstance(scale, bool) or not isinstance(bounds, (list, tuple)):
+        return None
+    if len(bounds) == 2 and isinstance(bounds[1], (list, tuple)) and len(bounds[1]) >= 2:
+        w, h = bounds[1][0], bounds[1][1]
+    elif len(bounds) == 4:
+        w, h = bounds[2], bounds[3]
+    else:
+        return None
+    if not all(isinstance(v, num) and not isinstance(v, bool) for v in (w, h)):
+        return None
+    w, h = round(w * scale), round(h * scale)
+    return (int(w), int(h)) if 1 <= w < 100_000 and 1 <= h < 100_000 else None
 
 
 class _Live:
@@ -821,7 +848,12 @@ class _Live:
                 if depack.config_changed:
                     c = depack.decoder_config()
                     if c:
-                        self.m._set(self.session, width=c["width"], height=c["height"])
+                        st = self.m.status
+                        # The screen's own size, once the phone has told it, stays.
+                        from_stream = st.get("width") is None or (st.get("width"), st.get("height")) == (
+                            st.get("stream_width"), st.get("stream_height"))
+                        size = {"width": c["width"], "height": c["height"]} if from_stream else {}
+                        self.m._set(self.session, stream_width=c["width"], stream_height=c["height"], **size)
                         self.m.config = config_message(c)
                         self.m._broadcast(self.m.config)
                     depack.config_changed = False
@@ -935,12 +967,16 @@ class _Live:
             if self.info is None:
                 continue
             try:
-                r = display_rotation(await asyncio.wait_for(self.info.get_display_info(), 0.8))
+                info = await asyncio.wait_for(self.info.get_display_info(), 0.8)
             except Exception:  # noqa: BLE001 - not supported by this iPhone: stop asking
                 self.info = None
                 continue
+            r = display_rotation(info)
             if r != self.m.status.get("rotation"):
                 self.m._set(self.session, rotation=r)
+            size = display_size(info)
+            if size and size != (self.m.status.get("width"), self.m.status.get("height")):
+                self.m._set(self.session, width=size[0], height=size[1])
 
     # ---- input
     async def apply(self, i: tuple) -> None:

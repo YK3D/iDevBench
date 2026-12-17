@@ -767,7 +767,7 @@
     "mirroring_status"
    ],
    "toolset": "screen",
-   "description": "Mirroring state, the screen's width and height in pixels, and rotation (degrees the phone is turned).",
+   "description": "Mirroring state, the screen's width and height in pixels (stream_width and stream_height: the video's own size, which can be a little larger), and rotation (degrees the phone is turned).",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -1020,7 +1020,7 @@
     "type_text"
    ],
    "toolset": "screen",
-   "description": "Type text into the focused field (tap it first); up to 2000 characters. The standalone app pastes text with accents, emoji or other scripts through the iPhone's clipboard and then puts the clipboard back (a note says when it couldn't); the browser edition types the US keyboard layout only and skips those characters.",
+   "description": "Type text into the focused field (tap it first); up to 2000 characters. The standalone app pastes text with accents, emoji or other scripts through the iPhone's clipboard and then puts the clipboard back; its answer then has a note: read the screen to check the text arrived, as some apps block pasting. The browser edition types the US keyboard layout only and skips those characters.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1051,7 +1051,7 @@
     "press_key"
    ],
    "toolset": "screen",
-   "description": "Press one key by its HID usage, optionally with command (the ⌘ key): 40 Return, 41 Escape, 42 Backspace, 43 Tab, 44 Space, 79-82 arrows (right, left, down, up), 4-29 the letters a-z (4 = a, so command + 4 is Select All, 6 Copy, 25 Paste).",
+   "description": "Press one key by its HID usage, optionally with command (the ⌘ key): 40 Return, 41 Escape, 42 Backspace, 43 Tab, 44 Space, 79-82 arrows (right, left, down, up), 4-29 the letters a-z (4 = a, so command + 4 is Select All, 6 Copy, 25 Paste). In the standalone app a key with command is pressed on a keyboard attached for about a second, so the on-screen keyboard hides meanwhile.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1110,7 +1110,7 @@
    "editions": [
     "standalone"
    ],
-   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
+   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. locked: true means the iPhone is locked (Lock Screen): ask the person to unlock it. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1208,7 +1208,7 @@
    "editions": [
     "standalone"
    ],
-   "description": "Type into a text field: the one selector names (tapped first), else the focused one. clear: true deletes what is there first; submit: true presses Return. Accents and emoji work (pasted through the clipboard, which is put back). Answers value: what the field shows afterwards; apps format, mask and correct text, so compare it with what you meant. Needs screen mirroring on.",
+   "description": "Type into a text field: the one selector names (tapped first), else the focused one. clear: true deletes what is there first; submit: true presses Return. Accents and emoji work (pasted through the clipboard, which is put back). Answers value: what the field shows afterwards; apps format, mask and correct text, so compare it with what you meant. value_changed: false means the field shows what it showed before: the text may not have arrived, so read the screen rather than typing it again. Needs screen mirroring on.",
    "inputSchema": {
     "type": "object",
     "properties": {

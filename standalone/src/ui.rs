@@ -98,7 +98,10 @@ pub fn view(screen: &Screen, rotation: Option<u16>) -> Value {
         "elements": elements.iter().map(|e| element_json(screen, e, rotation)).collect::<Vec<_>>(),
     });
     let mut notes = Vec::new();
-    if elements.is_empty() {
+    if screen.locked == Some(true) {
+        v["locked"] = json!(true);
+        notes.push("The iPhone is locked (Lock Screen). Ask the person to unlock it; don't enter a passcode they haven't given you.");
+    } else if elements.is_empty() {
         notes.push("No elements: this screen has none to read (a game, video, the camera, or a locked phone). Use screen_screenshot.");
     }
     if rotation.is_none() && screen.width > screen.height {
@@ -187,7 +190,7 @@ fn sim_el(id: &str, role: &str, label: &str, frame: (f64, f64, f64, f64), pid: i
 /// Settings has a General page, a Wi-Fi row and an Airplane Mode switch to try selectors on.
 pub fn sim_screen(front: Option<(&str, &str)>, page: &str, airplane: bool, search: &str) -> Screen {
     let (w, h) = SIM_SIZE;
-    let mut s = Screen { width: w, height: h, apps: Vec::new(), elements: Vec::new() };
+    let mut s = Screen { width: w, height: h, apps: Vec::new(), elements: Vec::new(), locked: None };
     let Some((bundle, name)) = front else {
         s.apps.push(AppInfo { pid: SYSTEM_PID, name: None, bundle_id: None });
         s.elements.push(sim_el("home", "application", "", (0.0, 0.0, w, h), SYSTEM_PID, ""));
@@ -235,7 +238,7 @@ mod tests {
 
     fn turned() -> Screen {
         // A landscape app (852 x 393) over the system's own surface (393 x 852, the panel).
-        let mut s = Screen { width: 852.0, height: 852.0, apps: vec![], elements: vec![] };
+        let mut s = Screen { width: 852.0, height: 852.0, apps: vec![], elements: vec![], locked: None };
         s.apps.push(AppInfo { pid: 7, name: Some("Maps".into()), bundle_id: None });
         s.apps.push(AppInfo { pid: 1, name: None, bundle_id: None });
         s.elements.push(sim_el("app", "application", "Maps", (0.0, 0.0, 852.0, 393.0), 7, ""));
@@ -273,6 +276,12 @@ mod tests {
         assert_eq!(v["app"]["name"], "Settings");
         let general = v["elements"].as_array().unwrap().iter().find(|e| e["id"] == "general").unwrap();
         assert_eq!((general["x"].as_f64(), general["frame"][1].as_f64()), (Some(0.5), Some(330.0)));
-        assert!(view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![] }, None)["note"].as_str().unwrap().contains("screenshot"));
+        assert!(view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: None }, None)["note"].as_str().unwrap().contains("screenshot"));
+        let locked = view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: Some(true) }, None);
+        assert_eq!(locked["locked"], true);
+        assert!(locked["note"].as_str().unwrap().contains("unlock"));
+        let unlocked = view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: Some(false) }, None);
+        assert!(unlocked.get("locked").is_none());
+        assert!(unlocked["note"].as_str().unwrap().contains("screenshot"));
     }
 }

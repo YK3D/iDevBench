@@ -21,6 +21,8 @@ The `idevbench` tools control a real iPhone connected to this computer, through 
 - Act with `ui_tap`, `ui_type`, `ui_scroll` (with `until` to find something in a long list) and `ui_wait_for` (loading screens). Name elements by label (`"General"`, `"label~=Wi-Fi"`), adding `role=`, `within=` or `index=` when several match. Several matches or none is an error listing the candidates: pick one, never guess.
 - Read each answer's `outcome`: `done` (sent; `screen_changed` and `app_changed` say what happened, `screen` is the new reading), `not_sent` (nothing reached the phone), `unknown` (it may or may not have happened: read the screen before trying again; never resend a message, purchase or post on `unknown`).
 - `app.name` null means one of the system's surfaces is in front: the Home Screen, Control Centre, the lock screen, or a system alert (for example a permission prompt). Banners and notifications may not show in the tree; take a screenshot if a tap seems blocked.
+- `locked: true` means the iPhone is locked (Lock Screen): ask the person to unlock it (see "The passcode" below).
+- After `ui_type`, `value_changed: false` means the field shows what it showed before, so the text may not have arrived: read the screen or take a screenshot rather than typing it again.
 - Don't type passwords or codes the user hasn't given you, and confirm with the user before sending, buying, deleting or posting anything.
 
 **The person can see and stop you.** In the standalone app, each step you take shows on their screen. A `not_sent` answer's `code` says why nothing was sent:

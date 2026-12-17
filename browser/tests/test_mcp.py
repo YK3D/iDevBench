@@ -149,3 +149,35 @@ def test_plugin_skill_matches_the_guide():
     assert skill.split("---\n", 2)[2].strip() == guide.strip()
     mcp_cfg = json.loads((root / "plugins" / "idevbench" / ".mcp.json").read_text())
     assert mcp_cfg["mcpServers"]["idevbench"] == {"type": "http", "url": "http://127.0.0.1:8766/mcp"}
+
+
+# The plugin's files at each version. Claude Code and Codex keep a plugin until its version
+# changes, so a skill or setting changed under the same version never reaches people who have it.
+PLUGIN_VERSIONS = {
+    "1.1.0": "5e8571fba7eea6d1fd41a61446f1543959c87b6140e7239c448d754eea144f5b",
+}
+
+
+def test_plugin_changes_come_with_a_new_version():
+    import hashlib
+    from pathlib import Path
+
+    plugin = Path(__file__).resolve().parents[2] / "plugins" / "idevbench"
+    manifests = {".claude-plugin/plugin.json", ".codex-plugin/plugin.json"}
+    versions = {json.loads((plugin / m).read_text(encoding="utf-8"))["version"] for m in manifests}
+    assert len(versions) == 1, f"the Claude and Codex manifests carry different versions: {sorted(versions)}"
+    version = versions.pop()
+    h = hashlib.sha256()
+    for f in sorted(p for p in plugin.rglob("*") if p.is_file()):
+        rel = f.relative_to(plugin).as_posix()
+        if rel in manifests:
+            continue
+        data = f.read_bytes()
+        if f.suffix in {".md", ".json"}:
+            data = data.replace(b"\r\n", b"\n")
+        h.update(rel.encode() + b"\0" + data + b"\0")
+    assert PLUGIN_VERSIONS.get(version) == h.hexdigest(), (
+        f"The plugin's files changed. Raise the version in both plugins/idevbench/.claude-plugin/plugin.json and "
+        f".codex-plugin/plugin.json (it is {version}), then add it to PLUGIN_VERSIONS with \"{h.hexdigest()}\"."
+    )
+    assert len(set(PLUGIN_VERSIONS.values())) == len(PLUGIN_VERSIONS), "each version has its own files"

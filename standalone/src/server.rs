@@ -495,12 +495,26 @@ fn ui_target<'a>(screen: &'a crate::ax::tree::Screen, sel: &crate::ax::selector:
 }
 
 /// Sends one input to the phone; an error after it may have gone out is `unknown`.
-async fn ui_send(app: &App, input: crate::screen::Input) -> Result<Option<String>, ApiError> {
+/// Whether touches and keys reach the iPhone now (screen mirroring on).
+fn control(app: &App) -> Result<(), ApiError> {
     match app.screen.status().state {
-        "on" => {}
-        "reconnecting" => return Err(not_sent("reconnecting", crate::screen::RECONNECTING, vec![])),
-        _ => return Err(not_sent("no_control", "Touches and keys need screen mirroring on (iOS 27 or newer): use screen_start first.", vec![])),
+        "on" => Ok(()),
+        "reconnecting" => Err(not_sent("reconnecting", crate::screen::RECONNECTING, vec![])),
+        _ => Err(not_sent("no_control", "Touches and keys need screen mirroring on (iOS 27 or newer): use screen_start first.", vec![])),
     }
+}
+
+/// `control`, checked before the screen is read for an action, so the answer says what stops
+/// it rather than what the reading found. The simulator needs no mirroring.
+async fn control_first(app: &App) -> Result<(), ApiError> {
+    if phone(app).await.0 {
+        return Ok(());
+    }
+    control(app)
+}
+
+async fn ui_send(app: &App, input: crate::screen::Input) -> Result<Option<String>, ApiError> {
+    control(app)?;
     app.screen.input(input).await.map_err(|e| {
         ApiError::with_body(
             502,
@@ -548,6 +562,7 @@ struct UiTapIn {
 async fn ui_tap(State(app): State<App>, Json(b): Json<Value>) -> R {
     let sel = selector_of(&b, "selector")?;
     let opts: UiTapIn = serde_json::from_value(b.clone()).map_err(|e| bad(e.to_string()))?;
+    control_first(&app).await?;
     let (screen, rotation, simulated) = ui_screen(&app, true, sel.needs_identifier(), false).await?;
     let (el, (x, y)) = ui_target(&screen, &sel, rotation)?;
     let element = crate::ui::element_json(&screen, el, rotation);
@@ -566,6 +581,12 @@ async fn ui_tap(State(app): State<App>, Json(b): Json<Value>) -> R {
     }
     Ok(Json(out))
 }
+
+/// After typing, when the field shows what it showed before (after iphone-cli's
+/// `value_unchanged`, MIT).
+const VALUE_UNCHANGED: &str = "The field's value didn't change, so the text may not have arrived (typing the same text over it, \
+                               or an app that masks or ignores what is typed, also leaves it unchanged). Don't type it again \
+                               automatically: read the screen or take a screenshot first.";
 
 #[derive(Deserialize)]
 struct UiTypeIn {
@@ -588,6 +609,7 @@ async fn ui_type(State(app): State<App>, Json(b): Json<Value>) -> R {
         Some(_) => Some(selector_of(&b, "selector")?),
         None => None,
     };
+    control_first(&app).await?;
     let (screen, rotation, simulated) = ui_screen(&app, true, sel.as_ref().is_some_and(|s| s.needs_identifier()), false).await?;
     let field = match &sel {
         Some(sel) => {
@@ -606,17 +628,17 @@ async fn ui_type(State(app): State<App>, Json(b): Json<Value>) -> R {
             None => return Err(not_sent("no_field", "No text field is focused. Name the field with selector, or tap it first.", vec![])),
         },
     };
-    let mut note = None;
+    let before = field.as_ref().and_then(|f| f.value.clone());
+    let mut notes = Vec::new();
     if simulated {
         app.sim_phone.type_text(&opts.text);
     } else {
-        use crate::screen::Input::Key;
+        use crate::screen::Input::{Key, Shortcuts};
         if opts.clear {
-            ui_send(&app, Key { usage: 4, down: None, command: true }).await?; // ⌘A
-            ui_send(&app, Key { usage: 42, down: None, command: false }).await?; // Delete
+            ui_send(&app, Shortcuts(vec![(4, true), (42, false)])).await?; // ⌘A, Delete
         }
         if !opts.text.is_empty() {
-            note = ui_send(&app, crate::screen::Input::Text(opts.text.clone())).await?;
+            notes.extend(ui_send(&app, crate::screen::Input::Text(opts.text.clone())).await?);
         }
         if opts.submit {
             ui_send(&app, Key { usage: 40, down: None, command: false }).await?; // Return
@@ -629,10 +651,14 @@ async fn ui_type(State(app): State<App>, Json(b): Json<Value>) -> R {
         if let Some(el) = now {
             out["value"] = json!(el.value);
             out["field"] = crate::ui::element_json(&after, el, rotation);
+            if !simulated && !opts.text.is_empty() && el.value == before {
+                out["value_changed"] = json!(false);
+                notes.insert(0, VALUE_UNCHANGED.to_string());
+            }
         }
     }
-    if let Some(n) = note {
-        out["note"] = json!(n);
+    if !notes.is_empty() {
+        out["note"] = json!(notes.join(" "));
     }
     Ok(Json(out))
 }
@@ -665,6 +691,7 @@ async fn ui_scroll(State(app): State<App>, Json(b): Json<Value>) -> R {
     };
     let max = opts.max.unwrap_or(if until.is_some() { 8 } else { 1 }).clamp(1, 30);
     let full = until.as_ref().is_some_and(|s| s.needs_identifier());
+    control_first(&app).await?;
     let (mut screen, mut rotation, simulated) = ui_screen(&app, true, full, false).await?;
     let mut scrolls = 0;
     loop {
@@ -1535,6 +1562,8 @@ async fn connect(State(app): State<App>, Json(b): Json<ConnectIn>) -> R {
     let kind = DriverKind::parse(b.driver.as_deref().unwrap_or("pmd3")).ok_or(bad("unknown driver"))?;
     let via = Via::parse(b.connection.as_deref()).ok_or(bad("unknown connection"))?;
     app.player.stop().await;
+    // Connecting again starts the developer services over too.
+    app.services.reset();
     let info = app.devices.lock().await.connect(kind, b.udid.filter(|s| !s.is_empty()), via).await.map_err(dev)?;
     Ok(Json(json!({"device": info})))
 }
@@ -1588,6 +1617,7 @@ async fn enable_wifi(State(app): State<App>, Json(b): Json<UdidIn>) -> R {
 async fn disconnect(State(app): State<App>) -> R {
     app.player.stop().await;
     app.devices.lock().await.disconnect().await;
+    app.services.reset();
     Ok(Json(json!({"ok": true})))
 }
 
@@ -2551,6 +2581,22 @@ mod tests {
         let res = tower::ServiceExt::oneshot(router(a.clone()), req.body(body).unwrap()).await.unwrap();
         let status = res.status().as_u16();
         (status, serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 24).await.unwrap()).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn actions_without_mirroring_say_so_before_reading_the_screen() {
+        // A real iPhone (not the simulator) and mirroring off: the answer is about control,
+        // and the phone's developer services aren't even asked for the screen.
+        let a = app();
+        for (path, body) in [
+            ("/api/ui/tap", json!({"selector": "Settings"})),
+            ("/api/ui/type", json!({"text": "hi"})),
+            ("/api/ui/scroll", json!({"direction": "down"})),
+        ] {
+            let (status, v) = http(&a, "POST", path, Some(body), true).await;
+            assert_eq!((status, v["code"].as_str(), v["outcome"].as_str()), (409, Some("no_control"), Some("not_sent")), "{path}: {v}");
+        }
+        assert!(!a.services.started(), "the screen wasn't read");
     }
 
     #[tokio::test]

@@ -147,6 +147,17 @@ def test_reads_the_screen_rotation():
     assert mi.display_rotation(True) == 0
 
 
+def test_reads_the_screen_size():
+    def display(active, w, h, scale):
+        return {"active": active, "bounds": [[0.0, 0.0], [w, h]], "pointScale": scale}
+    info = {"displays": [display(False, 100.0, 100.0, 1.0), display(True, 390.0, 844.0, 3)]}
+    assert mi.display_size(info) == (1170, 2532)
+    assert mi.display_size({"displays": [{"bounds": [0, 0, 393.0, 852.0], "pointScale": 3.0}]}) == (1179, 2556)
+    assert mi.display_size({"displays": [{"pointScale": 3.0}]}) is None
+    assert mi.display_size({"displays": [{"bounds": [[0, 0], [390, 844]], "pointScale": True}]}) is None
+    assert mi.display_size(True) is None
+
+
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SPOOFER_DATA_DIR", str(tmp_path))

@@ -8,7 +8,7 @@ use idevice::{
     core_device::{
         build_keyframe_request, build_liveness, build_screen_audio_offer, build_screen_video_offer, build_start_audio_parameters,
         build_start_video_parameters, is_rtcp, ButtonState, CallInfoBlob, CoreDeviceServiceClient, DisplayServiceClient, IndigoHidClient,
-        ReportBlock, RtpPacket, TouchscreenContact, UniversalHidServiceClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE,
+        KeyboardUsage, ReportBlock, RtpPacket, TouchscreenContact, UniversalHidServiceClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE,
     },
     core_device_proxy::CoreDeviceProxy,
     diagnostics_relay::DiagnosticsRelayClient,
@@ -290,12 +290,13 @@ async fn stream(
         let (mut hid, mut indigo) = (hid, indigo);
         while let Some((i, r)) = input_rx.recv().await {
             let rotation = mi.status().rotation;
-            let done = match (i, &clipboard, indigo.as_mut()) {
-                (Input::Text(t), Some((adapter, port)), Some(indigo)) if needs_paste(&t) => paste_text(indigo, adapter, *port, &t).await,
-                (Input::Text(t), None, Some(_)) if needs_paste(&t) => apply(Input::Text(t), hid.as_mut(), indigo.as_mut(), rotation)
+            let done = match (i, &clipboard) {
+                (Input::Text(t), Some((adapter, port))) if needs_paste(&t) => paste_text(hid.as_mut(), indigo.as_mut(), adapter, *port, &t).await,
+                (Input::Text(t), None) if needs_paste(&t) => apply(Input::Text(t), hid.as_mut(), indigo.as_mut(), rotation)
                     .await
                     .map(|_| Some("This iPhone's clipboard service isn't available, so accents, emoji and other characters the US keyboard lacks were skipped.".to_string())),
-                (i, _, _) => apply(i, hid.as_mut(), indigo.as_mut(), rotation).await.map(|_| None),
+                (Input::Shortcuts(keys), _) => shortcuts(hid.as_mut(), indigo.as_mut(), &keys).await.map(|_| None),
+                (i, _) => apply(i, hid.as_mut(), indigo.as_mut(), rotation).await.map(|_| None),
             };
             let _ = r.send(done);
         }
@@ -345,7 +346,14 @@ async fn stream(
                     }
                     if depack.config_changed {
                         if let Some(c) = depack.decoder_config() {
-                            m.set(session, |s| { s.width = Some(c.width); s.height = Some(c.height); });
+                            m.set(session, |s| {
+                                // The screen's own size, once the phone has told it, stays.
+                                let from_stream = s.width.is_none() || (s.width, s.height) == (s.stream_width, s.stream_height);
+                                (s.stream_width, s.stream_height) = (Some(c.width), Some(c.height));
+                                if from_stream {
+                                    (s.width, s.height) = (Some(c.width), Some(c.height));
+                                }
+                            });
                             m.send_config(session, config_message(&c));
                         }
                         depack.config_changed = false;
@@ -425,31 +433,106 @@ fn needs_paste(text: &str) -> bool {
     text.chars().any(|c| super::char_usage(c).is_none())
 }
 
+const NO_CONTROL: &str = "The iPhone did not accept touch input in this session. Stop and start mirroring again.";
+const COMMAND: u64 = 0xE3;
+/// What a pasted text's answer always says: the keys went out, but only the screen can tell
+/// whether the app took the paste.
+pub const PASTED: &str = "Typed by pasting through the iPhone's clipboard. Read the screen to check it arrived: some apps block pasting \
+                          (Settings › Apps › the app › Paste from Other Apps).";
+
+/// Presses `combos` (a HID keyboard usage, with ⌘ held or not) on a keyboard attached to the
+/// phone for them, then removes it, whatever happened. The phone takes shortcuts such as ⌘V and
+/// ⌘A from an attached keyboard; from the screen's own key events it doesn't. The steps and
+/// waits are iphone-cli's (github.com/HyunSeob/iphone-cli, MIT), measured on iOS 27: keys sent
+/// sooner than 700 ms after attaching were lost. While it is attached, the on-screen keyboard
+/// hides; it comes back when it is removed.
+///
+/// The outer error: no keyboard could be attached, so nothing was pressed. The inner one: a key
+/// may have gone out.
+async fn attached_keys(hid: &mut Hid, combos: &[(u64, bool)]) -> Result<Result<(), String>, String> {
+    const ATTACH: Duration = Duration::from_millis(700);
+    let usage = |raw: u64| KeyboardUsage::new(raw as u16).map_err(|e| format!("key {raw:#x}: {e}"));
+    let mut board = hid.create_main_keyboard().await.map_err(|e| format!("Could not attach a keyboard to the iPhone: {e}"))?;
+    tokio::time::sleep(ATTACH).await;
+    let mut pressed = Ok(());
+    for &(key, command) in combos {
+        let (hid, board) = (&mut *hid, &mut board);
+        pressed = async move {
+            if command {
+                hid.main_keyboard_key_down(board, usage(COMMAND)?).await.map_err(|e| e.to_string())?;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            hid.main_keyboard_key_down(board, usage(key)?).await.map_err(|e| e.to_string())?;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            hid.set_main_keyboard_usages(board, std::iter::empty()).await.map_err(|e| e.to_string())?; // all up at once
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            Ok::<(), String>(())
+        }
+        .await;
+        if pressed.is_err() {
+            break;
+        }
+    }
+    let removed = hid.remove_main_keyboard(&mut board).await;
+    Ok(pressed.and(removed.map_err(|e| format!("Could not remove the keyboard attached to the iPhone: {e}"))))
+}
+
+/// `combos` on the screen's own key events, for when no keyboard can be attached.
+async fn indigo_keys(indigo: &mut Indigo, combos: &[(u64, bool)]) -> Result<(), String> {
+    for &(key, command) in combos {
+        let keys: &[u64] = if command { &[COMMAND, key] } else { &[key] };
+        for &k in keys {
+            indigo.send_keyboard(k, ButtonState::Down).await.map_err(|e| idev::friendly(&e))?;
+        }
+        for &k in keys.iter().rev() {
+            indigo.send_keyboard(k, ButtonState::Up).await.map_err(|e| idev::friendly(&e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Shortcuts on an attached keyboard, else (only when none could be attached, so nothing went
+/// out twice) on the screen's key events.
+async fn shortcuts(hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, combos: &[(u64, bool)]) -> Result<(), String> {
+    for &(key, _) in combos {
+        KeyboardUsage::new(key as u16).map_err(|e| format!("key {key:#x}: {e}"))?;
+    }
+    let not_attached = match hid {
+        Some(hid) => match attached_keys(hid, combos).await {
+            Ok(pressed) => return pressed,
+            Err(e) => e,
+        },
+        None => NO_CONTROL.to_string(),
+    };
+    match indigo {
+        Some(indigo) => indigo_keys(indigo, combos).await,
+        None => Err(not_attached),
+    }
+}
+
 /// Types `text` by putting it on the phone's clipboard and pressing ⌘V, then puts back what the
 /// clipboard held, if it still holds the pasted text (as iphone-cli does, MIT). Items copied in an
 /// app can't be read from here, so they can't be put back; the answer says so.
-async fn paste_text(indigo: &mut Indigo, adapter: &idevice::tcp::handle::AdapterHandle, port: u16, text: &str) -> super::Done {
+async fn paste_text(hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, adapter: &idevice::tcp::handle::AdapterHandle, port: u16, text: &str) -> super::Done {
     use crate::device::services::{peek, restore_clip, set_clip, Clip};
-    const COMMAND: u64 = 0xE3;
     const V: u64 = 0x19;
+    if hid.is_none() && indigo.is_none() {
+        return Err(NO_CONTROL.into());
+    }
     let before = peek(adapter, port).await;
     set_clip(adapter, port, &Clip::Text(text.to_string())).await?;
-    let mut sent = Ok(());
-    for (k, state) in [(COMMAND, ButtonState::Down), (V, ButtonState::Down), (V, ButtonState::Up), (COMMAND, ButtonState::Up)] {
-        sent = sent.and(indigo.send_keyboard(k, state).await);
-    }
+    let sent = shortcuts(hid, indigo, &[(V, true)]).await;
     let restored = restore_clip(adapter, port, &before, text).await;
     if let Err(e) = sent {
-        return Err(format!("{} The text may have been typed or not: look before sending it again.", idev::friendly(&e)));
+        return Err(format!("{e} The text may have been typed or not: look before sending it again."));
     }
-    Ok(match (restored, &before) {
-        (true, _) => None,
-        (false, Clip::AppContent | Clip::Unknown) => Some(
-            "Typed by pasting. The clipboard held something copied in an app, which can't be read from here, so it could not be put back; the typed text was removed from it."
-                .into(),
+    Ok(Some(match (restored, &before) {
+        (true, _) => PASTED.to_string(),
+        (false, Clip::AppContent | Clip::Unknown) => format!(
+            "{PASTED} The clipboard held something copied in an app, which can't be read from here, so it could not be put back; the typed text was removed from it."
         ),
-        (false, _) => Some("Typed by pasting. The clipboard could not be put back as it was (it may have changed meanwhile).".into()),
-    })
+        (false, _) => format!("{PASTED} The clipboard could not be put back as it was (it may have changed meanwhile)."),
+    }))
 }
 
 /// A point on the upright picture (fractions) -> the phone's native touch coordinates.
@@ -478,8 +561,6 @@ async fn gesture(hid: &mut Hid, name: &str, rotation: u16) -> Result<(), Idevice
 }
 
 async fn apply(i: Input, hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, rotation: u16) -> Result<(), String> {
-    const NO_CONTROL: &str = "The iPhone did not accept touch input in this session. Stop and start mirroring again.";
-    const COMMAND: u64 = 0xE3;
     let r = match i {
         Input::Touch { phase, x, y, second: None } => {
             let state = if phase == Phase::Up { TOUCHSCREEN_STATE_RELEASE } else { TOUCHSCREEN_STATE_CONTACT };
@@ -505,6 +586,8 @@ async fn apply(i: Input, hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, rot
         Input::Key { usage, down: Some(down), command: false } => {
             indigo.ok_or(NO_CONTROL)?.send_keyboard(usage, if down { ButtonState::Down } else { ButtonState::Up }).await
         }
+        // A whole shortcut (⌘A, ⌘V): the phone takes those from an attached keyboard.
+        Input::Key { usage, down: None, command: true } => return shortcuts(hid, indigo, &[(usage, true)]).await,
         Input::Key { usage, down, command } => {
             let indigo = indigo.ok_or(NO_CONTROL)?;
             let keys: &[u64] = if command { &[COMMAND, usage] } else { &[usage] };
@@ -530,6 +613,7 @@ async fn apply(i: Input, hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, rot
             }
             Ok(())
         }
+        Input::Shortcuts(combos) => return shortcuts(hid, indigo, &combos).await,
         Input::KeyFrame | Input::Refresh => Ok(()),
     };
     r.map_err(|e| idev::friendly(&e))
@@ -545,6 +629,12 @@ async fn follow_rotation(m: Arc<Screen>, session: u64, mut info: CoreDeviceServi
         if r != rotation {
             rotation = r;
             m.set(session, |s| s.rotation = r);
+        }
+        if let Some((w, h)) = display_size(&v) {
+            let st = m.status();
+            if (st.width, st.height) != (Some(w), Some(h)) {
+                m.set(session, |s| (s.width, s.height) = (Some(w), Some(h)));
+            }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -663,19 +753,43 @@ async fn battery(m: Arc<Screen>, session: u64, mut d: DiagnosticsRelayClient) {
 
 /// Clockwise degrees (0, 90, 180, 270) that turn the streamed picture upright, from a
 /// `getdisplayinfo` answer: the built-in display in use, else the primary one.
-fn display_rotation(info: &plist::Value) -> u16 {
+/// The display a `getdisplayinfo` answer is about: the built-in one in use, else the primary one.
+fn chosen_display(info: &plist::Value) -> Option<&plist::Value> {
     let displays = info.as_dictionary().and_then(|d| d.get("displays")).and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
     let get = |d: &plist::Value, k: &str| d.as_dictionary().and_then(|d| d.get(k)).cloned();
     let flag = |d: &plist::Value, k: &str| get(d, k).and_then(|v| v.as_boolean()).unwrap_or(false);
     let built_in: Vec<&plist::Value> = displays.iter().filter(|d| !flag(d, "external")).collect();
-    let chosen = built_in
+    built_in
         .iter()
         .find(|d| flag(d, "active"))
         .or_else(|| built_in.iter().find(|d| get(d, "backlightState").and_then(|v| v.as_string().map(String::from)).is_some_and(|b| b != "off")))
         .copied()
         .or_else(|| displays.iter().find(|d| flag(d, "primary")))
-        .or_else(|| displays.first());
-    match chosen.and_then(|d| get(d, "currentOrientation")).and_then(|v| v.as_string().map(String::from)).as_deref() {
+        .or_else(|| displays.first())
+}
+
+/// The screen's size in pixels from a `getdisplayinfo` answer: the display's `bounds` (points,
+/// `[[x, y], [w, h]]`) times its `pointScale`.
+fn display_size(info: &plist::Value) -> Option<(u32, u32)> {
+    let d = chosen_display(info)?.as_dictionary()?;
+    let scale = num(d.get("pointScale"))?;
+    let bounds = d.get("bounds")?.as_array()?;
+    let (w, h) = match bounds.as_slice() {
+        [_, size] => {
+            let size = size.as_array()?;
+            (num(size.first())?, num(size.get(1))?)
+        }
+        [_, _, w, h] => (num(Some(w))?, num(Some(h))?),
+        _ => return None,
+    };
+    let px = |v: f64| (v * scale).round();
+    let (w, h) = (px(w), px(h));
+    (w >= 1.0 && h >= 1.0 && w < 100_000.0 && h < 100_000.0).then_some((w as u32, h as u32))
+}
+
+fn display_rotation(info: &plist::Value) -> u16 {
+    let get = |d: &plist::Value, k: &str| d.as_dictionary().and_then(|d| d.get(k)).cloned();
+    match chosen_display(info).and_then(|d| get(d, "currentOrientation")).and_then(|v| v.as_string().map(String::from)).as_deref() {
         Some("rot90") => 90,
         Some("rot180") => 180,
         Some("rot270") => 270,
@@ -746,6 +860,34 @@ mod tests {
         let single = d(&[("displays", plist::Value::Array(vec![d(&[("currentOrientation", s("rot90"))])]))]);
         assert_eq!(display_rotation(&single), 90);
         assert_eq!(display_rotation(&plist::Value::Boolean(true)), 0);
+    }
+
+    #[test]
+    fn reads_the_screen_size() {
+        let d = |pairs: &[(&str, plist::Value)]| plist::Value::Dictionary(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+        let pair = |a: f64, b: f64| plist::Value::Array(vec![plist::Value::Real(a), plist::Value::Real(b)]);
+        let display = |active: bool, w: f64, h: f64, scale: plist::Value| {
+            d(&[
+                ("active", plist::Value::Boolean(active)),
+                ("bounds", plist::Value::Array(vec![pair(0.0, 0.0), pair(w, h)])),
+                ("pointScale", scale),
+            ])
+        };
+        let info = d(&[(
+            "displays",
+            plist::Value::Array(vec![display(false, 100.0, 100.0, plist::Value::Real(1.0)), display(true, 390.0, 844.0, plist::Value::Integer(3.into()))]),
+        )]);
+        assert_eq!(display_size(&info), Some((1170, 2532)));
+        let flat = d(&[(
+            "displays",
+            plist::Value::Array(vec![d(&[
+                ("bounds", plist::Value::Array([0.0, 0.0, 393.0, 852.0].into_iter().map(plist::Value::Real).collect())),
+                ("pointScale", plist::Value::Real(3.0)),
+            ])]),
+        )]);
+        assert_eq!(display_size(&flat), Some((1179, 2556)));
+        assert_eq!(display_size(&d(&[("displays", plist::Value::Array(vec![d(&[("pointScale", plist::Value::Real(3.0))])]))])), None);
+        assert_eq!(display_size(&plist::Value::Boolean(true)), None);
     }
 
     #[test]

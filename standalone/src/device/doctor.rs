@@ -3,11 +3,14 @@
 //! (`agent_action`), so an AI agent can relay the step instead of guessing. The idea follows
 //! iphone-cli's `doctor` (github.com/HyunSeob/iphone-cli, MIT).
 //!
-//! The checks only read: they don't pair, mount anything or change a setting.
+//! The checks only read: they don't pair, mount anything or change a setting. The one thing
+//! they may do is start the app's own connection to the developer services over, when it has
+//! stopped answering.
 
 use super::idev;
 use super::services::Services;
-use idevice::{lockdown::LockdownClient, mobile_image_mounter::ImageMounter, provider::IdeviceProvider, IdeviceService};
+use idevice::{lockdown::LockdownClient, provider::IdeviceProvider, IdeviceService};
+use std::time::Duration;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -148,28 +151,27 @@ pub async fn run(udid: Option<&str>, services: &Services, mirroring_on: bool) ->
     } else {
         out.push(check("developer_mode", "ok", "Not needed before iOS 16."));
     }
+    // True while the phone is locked with a passcode (see `idev::passcode_locked`).
+    let locked = tokio::time::timeout(Duration::from_secs(3), ld.get_value(Some("PasswordProtected"), None)).await.ok().and_then(|v| v.ok()).and_then(|v| v.as_boolean());
     drop(ld);
 
-    let kind = if major >= 17 { "Personalized" } else { "Developer" };
-    let mounted = match ImageMounter::connect(&provider).await {
-        Ok(mut m) => m.lookup_image(kind).await.map(|s| !s.is_empty()).ok(),
-        Err(_) => None,
-    };
-    out.push(match mounted {
-        Some(true) => check("developer_image", "ok", "The Developer Disk Image is mounted."),
-        Some(false) => check("developer_image", "warn", "The Developer Disk Image isn't mounted; the app mounts it when needed (it downloads it the first time).")
-            .agent("device_mount_image mounts it now."),
-        None => check("developer_image", "warn", "Could not check the Developer Disk Image (is the iPhone locked?).").user("Unlock the iPhone."),
-    });
+    out.push(image_check(idev::ddi_mounted(&provider, &version).await, locked));
 
     if major >= 17 {
-        match services.ping(udid.map(String::from)).await {
-            Ok(()) => out.push(check("developer_services", "ok", "The developer services answer (apps, clipboard, screenshots).")),
-            Err(e) => {
-                out.push(check("developer_services", "fail", e).user("Unlock the iPhone and keep it unlocked, then check again."));
-                skip_rest(&mut out, "developer_services");
-                return out;
+        let udid = udid.map(String::from);
+        let first = services.ping(udid.clone()).await;
+        let answer = match first {
+            Err(_) if locked != Some(true) => {
+                // Stuck rather than locked: start the services over and ask once more.
+                services.reset();
+                services.ping(udid).await.map(|()| true)
             }
+            other => other.map(|()| false),
+        };
+        out.push(services_check(answer, locked));
+        if out.last().is_some_and(|c| c.status == "fail") {
+            skip_rest(&mut out, "developer_services");
+            return out;
         }
     } else {
         out.push(check("developer_services", "skipped", "Needs iOS 17 or newer."));
@@ -183,6 +185,35 @@ pub async fn run(udid: Option<&str>, services: &Services, mirroring_on: bool) ->
         check("screen_control", "skipped", format!("Screen mirroring and control need iOS 27 or newer (this iPhone has iOS {version})."))
     });
     out
+}
+
+/// The Developer Disk Image check, from the phone's answer (see `idev::ddi_mounted`) and
+/// whether the phone is locked.
+fn image_check(mounted: Result<bool, String>, locked: Option<bool>) -> Check {
+    match mounted {
+        Ok(true) => check("developer_image", "ok", "The Developer Disk Image is mounted."),
+        Ok(false) => check("developer_image", "warn", "The Developer Disk Image isn't mounted; the app mounts it when needed (it downloads it the first time).")
+            .agent("device_mount_image mounts it now."),
+        Err(_) if locked == Some(true) => {
+            check("developer_image", "warn", "The iPhone is locked, so the Developer Disk Image couldn't be checked.").user("Unlock the iPhone, then check again.")
+        }
+        Err(e) => check("developer_image", "warn", format!("{e} (the iPhone's disk-image service didn't answer)"))
+            .user("Unplug the iPhone, plug it back in and check again."),
+    }
+}
+
+/// The developer services check: `Ok(true)` when they answered only after being started over.
+fn services_check(answer: Result<bool, String>, locked: Option<bool>) -> Check {
+    match answer {
+        Ok(false) => check("developer_services", "ok", "The developer services answer (apps, clipboard, screenshots)."),
+        Ok(true) => check("developer_services", "ok", "The developer services answer again: they had stopped answering, so they were started over."),
+        Err(e) if locked == Some(true) => {
+            check("developer_services", "fail", e).user("Unlock the iPhone and keep it unlocked, then check again.").agent("Ask the person to unlock the iPhone.")
+        }
+        Err(e) => check("developer_services", "fail", e)
+            .user("The iPhone is unlocked but its developer services don't answer: unplug it, plug it back in, then check again.")
+            .agent("device_connect starts the connection to the iPhone over; if this check still fails, ask the person to replug the iPhone."),
+    }
 }
 
 #[cfg(test)]
@@ -199,5 +230,23 @@ mod tests {
         assert!(!healthy(&out));
         assert!(healthy(&simulated()));
         assert_eq!(serde_json::to_value(check("a", "ok", "x")).unwrap(), serde_json::json!({"id": "a", "status": "ok", "detail": "x"}));
+    }
+
+    #[test]
+    fn advice_tells_a_locked_phone_from_a_stuck_one() {
+        assert_eq!(image_check(Ok(true), None).status, "ok");
+        assert!(image_check(Ok(false), None).agent_action.unwrap().contains("device_mount_image"));
+        assert!(image_check(Err("x".into()), Some(true)).user_action.unwrap().contains("Unlock"));
+        assert!(image_check(Err("x".into()), Some(false)).user_action.unwrap().contains("Unplug"));
+        assert!(image_check(Err("x".into()), None).user_action.unwrap().contains("Unplug"));
+
+        assert_eq!(services_check(Ok(false), Some(false)).status, "ok");
+        assert!(services_check(Ok(true), Some(false)).detail.contains("started over"));
+        let locked = services_check(Err("no".into()), Some(true));
+        assert_eq!((locked.status, locked.detail.as_str()), ("fail", "no"));
+        assert!(locked.user_action.unwrap().contains("Unlock"));
+        let stuck = services_check(Err("no".into()), Some(false));
+        assert!(stuck.user_action.unwrap().contains("unplug"));
+        assert!(stuck.agent_action.unwrap().contains("device_connect"));
     }
 }

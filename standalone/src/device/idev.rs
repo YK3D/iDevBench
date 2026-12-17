@@ -192,39 +192,99 @@ async fn download(path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// How long the phone gets to say whether the Developer Disk Image is mounted.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
+/// How long mounting it may take, once its files are here.
+const MOUNT_LIMIT: Duration = Duration::from_secs(90);
+pub(crate) const DDI_LOCKED: &str = "The iPhone is locked, so the Developer Disk Image couldn't be checked. Unlock it and try again.";
+const DDI_NO_ANSWER: &str =
+    "The iPhone didn't say whether the Developer Disk Image is mounted. Unplug the iPhone, plug it back in and try again.";
+
+/// What the phone's answer to "is the Developer Disk Image mounted?" means: it is (`Ok(true)`),
+/// it isn't (`Ok(false)`: mount it), or the phone couldn't tell. Nothing is mounted on a guess:
+/// a second mount while one is under way, or on a locked phone, fails and can leave the image
+/// service stuck.
+pub(crate) fn image_mounted(answer: Result<Vec<u8>, IdeviceError>) -> Result<bool, String> {
+    match answer {
+        Ok(signature) => Ok(!signature.is_empty()),
+        // The phone answers without a signature when nothing is mounted.
+        Err(IdeviceError::NotFound) => Ok(false),
+        Err(IdeviceError::DeviceLocked | IdeviceError::PasswordProtected) => Err(DDI_LOCKED.into()),
+        Err(e) => Err(format!("Could not check the Developer Disk Image: {}", friendly(&e))),
+    }
+}
+
+/// Asks the phone whether its Developer Disk Image is mounted (see `image_mounted`).
+pub(crate) async fn ddi_mounted(provider: &UsbmuxdProvider, version: &str) -> Result<bool, String> {
+    let kind = if major(version) >= 17 { "Personalized" } else { "Developer" };
+    let ask = async {
+        let mut mounter = ImageMounter::connect(provider).await?;
+        mounter.lookup_image(kind).await
+    };
+    match tokio::time::timeout(LOOKUP_LIMIT, ask).await {
+        Ok(answer) => image_mounted(answer),
+        Err(_) => Err(DDI_NO_ANSWER.into()),
+    }
+}
+
+/// One mount at a time across the app: the location, mirroring and developer-services
+/// connections each check the image, and two mounts at once fail on the phone.
+fn mount_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Mount the Developer Disk Image if it is not mounted yet. Returns a note for the user.
 pub(crate) async fn ensure_ddi(provider: &UsbmuxdProvider, version: &str, chip_id: Option<u64>) -> Result<Option<String>, String> {
-    let mut mounter = ImageMounter::connect(provider).await.map_err(|e| friendly(&e))?;
-    let personalized = major(version) >= 17;
-    let kind = if personalized { "Personalized" } else { "Developer" };
-    if mounter.lookup_image(kind).await.map(|s| !s.is_empty()).unwrap_or(false) {
+    let _one = mount_lock().lock().await;
+    if ddi_mounted(provider, version).await? {
         return Ok(None);
     }
-    if personalized {
+    let failed = |e: IdeviceError| {
+        if matches!(e, IdeviceError::DeviceLocked | IdeviceError::PasswordProtected) {
+            return format!("Could not mount the Developer Disk Image: {}", friendly(&e));
+        }
+        // iPhones newer than the image only take it as a cryptex, which this app can't install yet.
+        let hint = if major(version) >= 27 { " If this keeps failing, mount it once with Xcode or the browser edition." } else { "" };
+        format!("Could not mount the Developer Disk Image: {}.{hint}", friendly(&e))
+    };
+    let too_long = || "Mounting the Developer Disk Image took too long. Unplug the iPhone, plug it back in and try again.".to_string();
+    if major(version) >= 17 {
         let image = download("PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg").await?;
         let manifest = download("PersonalizedImages/Xcode_iOS_DDI_Personalized/BuildManifest.plist").await?;
         let trust = download("PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg.trustcache").await?;
         let chip = chip_id.ok_or("Could not read the device's chip ID")?;
-        mounter
-            .mount_personalized(provider, image, trust, &manifest, None, chip)
-            .await
-            .map_err(|e| {
-                // iPhones newer than the image only take it as a cryptex, which this app can't install yet.
-                if matches!(e, IdeviceError::DeviceLocked | IdeviceError::PasswordProtected) {
-                    return format!("Could not mount the Developer Disk Image: {}", friendly(&e));
-                }
-                let hint = if major(version) >= 27 { " If this keeps failing, mount it once with Xcode or the browser edition." } else { "" };
-                format!("Could not mount the Developer Disk Image: {}.{hint}", friendly(&e))
-            })?;
+        let mount = async {
+            let mut mounter = ImageMounter::connect(provider).await?;
+            mounter.mount_personalized(provider, image, trust, &manifest, None, chip).await
+        };
+        tokio::time::timeout(MOUNT_LIMIT, mount).await.map_err(|_| too_long())?.map_err(failed)?;
     } else {
         let mut parts: Vec<&str> = version.split('.').collect();
         parts.truncate(2);
         let ver = parts.join(".");
         let image = download(&format!("DeveloperDiskImages/{ver}/DeveloperDiskImage.dmg")).await?;
         let sig = download(&format!("DeveloperDiskImages/{ver}/DeveloperDiskImage.dmg.signature")).await?;
-        mounter.mount_developer(&image, sig).await.map_err(|e| format!("Could not mount the Developer Disk Image: {}", friendly(&e)))?;
+        let mount = async {
+            let mut mounter = ImageMounter::connect(provider).await?;
+            mounter.mount_developer(&image, sig).await
+        };
+        tokio::time::timeout(MOUNT_LIMIT, mount).await.map_err(|_| too_long())?.map_err(failed)?;
     }
     Ok(Some("Mounted the Developer Disk Image.".into()))
+}
+
+/// Whether the phone is locked now (lockdown's `PasswordProtected`, which is true while it is
+/// locked with a passcode, as iphone-cli measured). `None` when lockdown didn't say in time.
+pub(crate) async fn passcode_locked(provider: &UsbmuxdProvider) -> Option<bool> {
+    let ask = async {
+        let mut ld = LockdownClient::connect(provider).await.ok()?;
+        if let Ok(pairing) = provider.get_pairing_file().await {
+            let _ = ld.start_session(&pairing).await;
+        }
+        ld.get_value(Some("PasswordProtected"), None).await.ok()?.as_boolean()
+    };
+    tokio::time::timeout(Duration::from_secs(3), ask).await.ok().flatten()
 }
 
 impl IdeviceDriver {
@@ -462,5 +522,18 @@ mod tests {
         let u = super::random_uuid();
         assert_eq!(u.len(), 36);
         assert_eq!(&u[14..15], "4");
+    }
+
+    #[test]
+    fn mounts_the_disk_image_only_when_the_phone_says_it_has_none() {
+        use idevice::IdeviceError;
+        assert_eq!(super::image_mounted(Ok(vec![1, 2])), Ok(true));
+        assert_eq!(super::image_mounted(Ok(vec![])), Ok(false));
+        assert_eq!(super::image_mounted(Err(IdeviceError::NotFound)), Ok(false));
+        // Locked, or no clear answer: never a mount on a guess.
+        assert_eq!(super::image_mounted(Err(IdeviceError::DeviceLocked)), Err(super::DDI_LOCKED.to_string()));
+        assert!(super::DDI_LOCKED.contains("is locked"), "connect() shows it as a note");
+        let other = super::image_mounted(Err(IdeviceError::UnexpectedResponse("x".into()))).unwrap_err();
+        assert!(other.starts_with("Could not check"), "{other}");
     }
 }

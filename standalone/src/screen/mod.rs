@@ -54,6 +54,9 @@ pub enum Input {
     /// A HID keyboard usage (page 7): down, up, or (None) pressed and released; `command` holds ⌘.
     Key { usage: u64, down: Option<bool>, command: bool },
     Text(String),
+    /// Key presses on a keyboard attached for them (the phone takes shortcuts such as ⌘A from
+    /// it): each a HID keyboard usage, with ⌘ held or not. Not sent by the API's clients.
+    Shortcuts(Vec<(u64, bool)>),
     /// Ask the phone for a fresh full frame (a new viewer, or a decoder error).
     KeyFrame,
     /// Restart the stream (a frozen picture).
@@ -176,8 +179,13 @@ pub struct Status {
     pub state: &'static str,
     pub error: Option<String>,
     pub simulated: bool,
+    /// The screen's size in pixels, from the phone's display information (the stream's size
+    /// until that is known).
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// The video stream's own picture size: the phone can pad it (1184×2576 for a 1170×2532 screen).
+    pub stream_width: Option<u32>,
+    pub stream_height: Option<u32>,
     /// Whether the phone's sound is being sent.
     pub audio: bool,
     /// Why there is no sound, or no touch control, when there isn't.
@@ -191,7 +199,20 @@ pub struct Status {
 
 impl Default for Status {
     fn default() -> Self {
-        Self { state: "off", error: None, simulated: false, width: None, height: None, audio: false, note: None, rotation: 0, device_name: None, ios: None }
+        Self {
+            state: "off",
+            error: None,
+            simulated: false,
+            width: None,
+            height: None,
+            stream_width: None,
+            stream_height: None,
+            audio: false,
+            note: None,
+            rotation: 0,
+            device_name: None,
+            ios: None,
+        }
     }
 }
 
@@ -322,7 +343,15 @@ impl Screen {
         if simulated {
             tokio::spawn(simulator(self.clone(), session, rx));
             self.set(session, |s| {
-                *s = Status { state: "on", simulated: true, width: Some(1170), height: Some(2532), ..Default::default() };
+                *s = Status {
+                    state: "on",
+                    simulated: true,
+                    width: Some(1170),
+                    height: Some(2532),
+                    stream_width: Some(1170),
+                    stream_height: Some(2532),
+                    ..Default::default()
+                };
                 (s.device_name, s.ios) = (Some("Simulated iPhone".into()), Some("27.0".into()));
                 s.note = Some("Simulator: there is no real screen; input is accepted and ignored.".into());
             });

@@ -21,6 +21,13 @@ Test builds from the `dev` branch are marked as pre-releases.
 - **New file names:** the downloads are now `iDevBench.exe` and `iDevBenchBrowser.exe`. Copies installed under the old names keep updating.
 - The setup guide has a step for screen mirroring.
 - **More ways to connect AI agents:** install commands for OpenAI Codex, Gemini CLI and GitHub Copilot CLI, and one-click links for Cursor and VS Code, next to the Claude Code plugin (see the README).
+- Fixed: after a few quick requests while the iPhone was locked, AI agents' screen reading, apps, clipboard and screenshots could stop answering until the app was restarted. They now start over by themselves within a minute, and connecting the iPhone again starts them over too.
+- Fixed: the setup check said to unlock the iPhone even when it was unlocked. It now tells a locked iPhone from one that stopped answering, and restarts the connection itself when it can.
+- Fixed: connecting a locked iPhone could end with "Could not mount the Developer Disk Image". The app now asks you to unlock it instead of trying.
+- Fixed: text with accents or emoji typed by an AI agent did not arrive. Pasting now goes through a keyboard the app attaches to the iPhone for a moment (Ctrl+V in the Mirroring section too), and the agent is told to check that the text arrived.
+- Fixed: an AI agent tapping a button by name with mirroring off was told the button wasn't found; it is now told that mirroring is needed. On the Lock Screen it is told the iPhone is locked.
+- Fixed: the Mirroring section could show a slightly wrong screen size (1184×2576 instead of 1170×2532).
+- The Claude Code plugin is now version 1.1.0, with the tools' new names. Update it if your agent still uses the old ones.
 - Fixed: the default map stayed blank while OpenFreeMap serves its backup map.
 - Fixed: when you started moving with the joystick, the position on the map could stay still for up to 2 seconds.
 - Fixed: in the Mirroring section, a hidden side menu could not be shown again. The phone shown before the picture arrives is now in shades of grey, with its side buttons where an iPhone has them.

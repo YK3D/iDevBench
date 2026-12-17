@@ -25,7 +25,7 @@ use idevice::{
     core_device_proxy::CoreDeviceProxy,
     dvt::{remote_server::RemoteServerClient, screenshot::ScreenshotClient},
     lockdown::LockdownClient,
-    provider::{IdeviceProvider, RsdProvider},
+    provider::{IdeviceProvider, RsdProvider, UsbmuxdProvider},
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
     IdeviceError, IdeviceService, ReadWrite, RsdService,
@@ -38,12 +38,43 @@ use tokio::sync::{mpsc, oneshot};
 
 /// The tunnel closes after this long without requests (the thread stays, ready to reopen it).
 const IDLE: Duration = Duration::from_secs(60);
-/// How long one request may take, connecting included.
+/// How long a caller waits for its answer, its turn in the queue included.
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one request may take on the worker, connecting included. Past it the tunnel is
+/// closed, which ends whatever was stuck on it, and the next request opens a new one.
+const JOB_LIMIT: Duration = Duration::from_secs(45);
 const SCREEN_CAPTURE: &str = "com.apple.coredevice.screencaptureservice";
 const PASTEBOARD: &str = "com.apple.coredevice.pasteboardservice";
+pub const STUCK: &str = "The iPhone's developer services didn't answer in time, so the connection to them was started over. \
+                         Try again; if it keeps happening, unplug the iPhone and plug it back in.";
+const NO_ANSWER: &str = "The iPhone's developer services did not answer, so the connection to them was started over. Try again.";
+const LOCKED: &str = "The iPhone is locked (Lock Screen), so its screen can't be read. Ask the person to unlock it; \
+                      don't enter a passcode they haven't given you.";
 
-type Reply<T> = oneshot::Sender<Result<T, String>>;
+/// Where a job's answer goes. The worker keeps a second handle (`Job::failer`), so it can
+/// answer a job that ran out of time.
+pub struct Reply<T>(Arc<Mutex<Option<oneshot::Sender<Result<T, String>>>>>);
+
+impl<T> Reply<T> {
+    fn new() -> (Self, oneshot::Receiver<Result<T, String>>) {
+        let (tx, rx) = oneshot::channel();
+        (Reply(Arc::new(Mutex::new(Some(tx)))), rx)
+    }
+
+    /// Answers the job, unless it has been answered already.
+    pub fn send(&self, r: Result<T, String>) {
+        if let Some(tx) = self.0.lock().unwrap().take() {
+            let _ = tx.send(r);
+        }
+    }
+}
+
+impl<T: 'static> Reply<T> {
+    fn failer(&self) -> Box<dyn FnOnce(String)> {
+        let slot = Reply(self.0.clone());
+        Box::new(move |e| slot.send(Err(e)))
+    }
+}
 
 /// An app on the phone, as `GET /api/apps` lists it.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -97,18 +128,23 @@ pub enum Job {
 }
 
 impl Job {
-    fn fail(self, e: String) {
+    /// Answers the job with an error, wherever it is (also once it is running).
+    fn failer(&self) -> Box<dyn FnOnce(String)> {
         match self {
-            Job::Ping(r) => drop(r.send(Err(e))),
-            Job::Screenshot(r) => drop(r.send(Err(e))),
-            Job::Apps { reply, .. } => drop(reply.send(Err(e))),
-            Job::Launch { reply, .. } => drop(reply.send(Err(e))),
-            Job::Terminate { reply, .. } => drop(reply.send(Err(e))),
-            Job::ClipboardGet(r) => drop(r.send(Err(e))),
-            Job::ClipboardSet(_, r) => drop(r.send(Err(e))),
-            Job::Ui { reply, .. } => drop(reply.send(Err(e))),
-            Job::UiRaw(r) => drop(r.send(Err(e))),
+            Job::Ping(r) => r.failer(),
+            Job::Screenshot(r) => r.failer(),
+            Job::Apps { reply, .. } => reply.failer(),
+            Job::Launch { reply, .. } => reply.failer(),
+            Job::Terminate { reply, .. } => reply.failer(),
+            Job::ClipboardGet(r) => r.failer(),
+            Job::ClipboardSet(_, r) => r.failer(),
+            Job::Ui { reply, .. } => reply.failer(),
+            Job::UiRaw(r) => r.failer(),
         }
+    }
+
+    fn fail(self, e: String) {
+        self.failer()(e)
     }
 }
 
@@ -117,30 +153,59 @@ struct Worker {
     tx: mpsc::UnboundedSender<Job>,
 }
 
+type Spawn = fn(Option<String>) -> Result<mpsc::UnboundedSender<Job>, String>;
+
 /// The services of the phone the app works with (one worker at a time).
-#[derive(Default)]
 pub struct Services {
     worker: Mutex<Option<Worker>>,
+    spawn: Spawn,
+    wait: Duration,
+}
+
+impl Default for Services {
+    fn default() -> Self {
+        Self { worker: Mutex::default(), spawn, wait: TIMEOUT }
+    }
 }
 
 impl Services {
     /// Runs one request on the phone `udid` (the first one found when `None`).
     pub async fn call<T>(&self, udid: Option<String>, make: impl FnOnce(Reply<T>) -> Job) -> Result<T, String> {
-        let (tx, rx) = oneshot::channel();
-        let job = make(tx);
+        let (reply, rx) = Reply::new();
+        let job = make(reply);
         let sender = {
             let mut w = self.worker.lock().unwrap();
             let usable = w.as_ref().is_some_and(|w| w.udid == udid && !w.tx.is_closed());
             if !usable {
-                *w = Some(Worker { udid: udid.clone(), tx: spawn(udid.clone())? });
+                *w = Some(Worker { udid: udid.clone(), tx: (self.spawn)(udid.clone())? });
             }
             w.as_ref().map(|w| w.tx.clone()).ok_or("The device services could not start.")?
         };
         sender.send(job).map_err(|_| "The connection to the iPhone ended. Try again.".to_string())?;
-        tokio::time::timeout(TIMEOUT, rx)
-            .await
-            .map_err(|_| "The iPhone did not answer.".to_string())?
-            .map_err(|_| "The connection to the iPhone ended. Try again.".to_string())?
+        match tokio::time::timeout(self.wait, rx).await {
+            Ok(answer) => answer.map_err(|_| "The connection to the iPhone ended. Try again.".to_string())?,
+            Err(_) => {
+                // The worker is stuck (or far behind): the next request gets a new one. The old
+                // thread ends once its jobs are done.
+                let mut w = self.worker.lock().unwrap();
+                if w.as_ref().is_some_and(|w| w.tx.same_channel(&sender)) {
+                    *w = None;
+                }
+                Err(NO_ANSWER.into())
+            }
+        }
+    }
+
+    /// Whether a worker has been started (and not let go since).
+    #[cfg(test)]
+    pub fn started(&self) -> bool {
+        self.worker.lock().unwrap().is_some()
+    }
+
+    /// Starts the services over: the next request opens a new connection on a new thread. For
+    /// a new connection to the phone, and when the services stopped answering.
+    pub fn reset(&self) {
+        *self.worker.lock().unwrap() = None;
     }
 
     pub async fn ping(&self, udid: Option<String>) -> Result<(), String> {
@@ -189,19 +254,35 @@ async fn worker(udid: Option<String>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 continue;
             }
         };
-        if conn.is_none() {
-            match Conn::open(udid.as_deref()).await {
-                Ok(c) => conn = Some(c),
-                Err(e) => {
-                    job.fail(e);
-                    continue;
-                }
-            }
+        let fail = job.failer();
+        if !within(JOB_LIMIT, fail, serve(&mut conn, udid.as_deref(), job)).await {
+            conn = None; // closing the tunnel ends whatever hung on it
         }
-        let Some(c) = conn.as_mut() else { continue };
-        if !c.run(job).await {
-            conn = None; // the tunnel failed: open a new one for the next request
+    }
+}
+
+/// Runs `work` for at most `limit`. When it runs out, `fail` answers the job with `STUCK` and
+/// the answer is false. A job that answered already keeps its answer.
+async fn within(limit: Duration, fail: Box<dyn FnOnce(String)>, work: impl std::future::Future<Output = ()>) -> bool {
+    if tokio::time::timeout(limit, work).await.is_ok() {
+        return true;
+    }
+    tracing::warn!("developer services: a request took over {}s; starting the connection over", limit.as_secs());
+    fail(STUCK.into());
+    false
+}
+
+/// One job: opens the tunnel if needed, then runs it.
+async fn serve(conn: &mut Option<Conn>, udid: Option<&str>, job: Job) {
+    if conn.is_none() {
+        match Conn::open(udid).await {
+            Ok(c) => *conn = Some(c),
+            Err(e) => return job.fail(e),
         }
+    }
+    let Some(c) = conn.as_mut() else { return };
+    if !c.run(job).await {
+        *conn = None; // the tunnel failed: open a new one for the next request
     }
 }
 
@@ -222,6 +303,7 @@ fn mine(message: impl Into<String>) -> Fail {
 }
 
 struct Conn {
+    provider: UsbmuxdProvider,
     adapter: AdapterHandle,
     hs: RsdHandshake,
     /// The connection to the screen-reading service, opened on the first reading.
@@ -252,14 +334,14 @@ impl Conn {
             None => format!("Could not open the developer tunnel: {e}"),
         })?;
         let hs = RsdHandshake::new(rsd).await.map_err(fr)?;
-        Ok(Conn { adapter, hs, ax: None })
+        Ok(Conn { provider, adapter, hs, ax: None })
     }
 
     /// Runs one job; false when the tunnel should be opened again.
     async fn run(&mut self, job: Job) -> bool {
         fn answer<T>(reply: Reply<T>, r: Result<T, Fail>) -> bool {
             let reset = r.as_ref().err().is_some_and(|f| f.reset);
-            let _ = reply.send(r.map_err(|f| f.message));
+            reply.send(r.map_err(|f| f.message));
             !reset
         }
         match job {
@@ -290,6 +372,7 @@ impl Conn {
             }
             Job::Ui { fresh, full, offscreen, reply } => {
                 let screen = self.read_ui(fresh, full, offscreen).await;
+                let screen = self.mark_locked(screen).await;
                 answer(reply, screen)
             }
             Job::UiRaw(reply) => {
@@ -342,6 +425,23 @@ impl Conn {
             return Ok(Screen::build(&dump, opts));
         }
         Err(mine("The connection to the iPhone's screen reader keeps closing. Try again."))
+    }
+
+    /// Adds whether the phone is locked to a reading of one of the system's surfaces (no app in
+    /// front: the Lock Screen is one) or an empty one, and says so when the screen couldn't be read
+    /// because the phone is locked. Lockdown answers the same in every language.
+    async fn mark_locked(&self, read: Result<Screen, Fail>) -> Result<Screen, Fail> {
+        match read {
+            Ok(mut screen) => {
+                let system = screen.apps.first().is_none_or(|a| a.name.is_none());
+                if system || screen.elements.iter().all(|e| e.role == "application") {
+                    screen.locked = idev::passcode_locked(&self.provider).await;
+                }
+                Ok(screen)
+            }
+            Err(f) if idev::passcode_locked(&self.provider).await == Some(true) => Err(Fail { message: LOCKED.into(), reset: f.reset }),
+            Err(f) => Err(f),
+        }
     }
 
     fn port(&self, service: &str) -> Result<u16, Fail> {
@@ -667,6 +767,67 @@ mod tests {
         assert!(inside(&bundle, &local_path("file:///private/var/containers/Bundle/Application/A/Foo.app/PlugIns/W.appex/W")));
         assert!(!inside(&bundle, &local_path("/var/containers/Bundle/Application/A/Foo.appX/Foo")));
         assert!(!inside("", "/x"));
+    }
+
+    /// A worker that takes requests and never answers them.
+    fn silent(_: Option<String>) -> Result<mpsc::UnboundedSender<Job>, String> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        std::mem::forget(rx);
+        Ok(tx)
+    }
+
+    /// A worker that answers every request with an error.
+    fn refusing(_: Option<String>) -> Result<mpsc::UnboundedSender<Job>, String> {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+        std::thread::spawn(move || {
+            while let Some(job) = rx.blocking_recv() {
+                job.fail("refused".into());
+            }
+        });
+        Ok(tx)
+    }
+
+    fn services(spawn: Spawn) -> Services {
+        Services { worker: Mutex::default(), spawn, wait: Duration::from_millis(50) }
+    }
+
+
+    #[tokio::test]
+    async fn a_worker_that_stops_answering_is_replaced() {
+        let s = services(silent);
+        assert_eq!(s.ping(None).await.unwrap_err(), NO_ANSWER);
+        assert!(!s.started(), "the stuck worker is let go");
+        // A worker that answers stays for the next request, until a reset.
+        let s = services(refusing);
+        assert_eq!(s.ping(None).await.unwrap_err(), "refused");
+        assert!(s.started());
+        s.reset();
+        assert!(!s.started());
+        assert_eq!(s.ping(None).await.unwrap_err(), "refused");
+    }
+
+    #[tokio::test]
+    async fn a_job_that_runs_too_long_is_answered() {
+        let (reply, rx) = Reply::<()>::new();
+        let job = Job::Ping(reply);
+        let fail = job.failer();
+        let stuck = async move {
+            let _keep = job;
+            std::future::pending::<()>().await
+        };
+        assert!(!within(Duration::from_millis(20), fail, stuck).await);
+        assert_eq!(rx.await.unwrap().unwrap_err(), STUCK);
+        // One that answered in time keeps its answer.
+        let (reply, rx) = Reply::<()>::new();
+        let job = Job::Ping(reply);
+        let fail = job.failer();
+        let done = async move {
+            if let Job::Ping(r) = job {
+                r.send(Ok(()));
+            }
+        };
+        assert!(within(Duration::from_millis(20), fail, done).await);
+        assert!(rx.await.unwrap().is_ok());
     }
 
     #[test]

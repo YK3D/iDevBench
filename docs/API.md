@@ -32,7 +32,7 @@ Needs iOS 27 or newer. The phone only accepts touches and keys while mirroring r
 
 | Method and path | Body | What it does |
 |---|---|---|
-| `GET /api/screen` | | Status: `state` (`off`, `starting`, `on`, `reconnecting`, `error`), `error`, `simulated`, `width`, `height` (screen pixels), `audio`, `note`, `rotation` (see below) |
+| `GET /api/screen` | | Status: `state` (`off`, `starting`, `on`, `reconnecting`, `error`), `error`, `simulated`, `width`, `height` (screen pixels), `stream_width`, `stream_height` (the video's own size, which can be a little larger), `audio`, `note`, `rotation` (see below) |
 | `POST /api/screen/start` | `{"driver": "pmd3", "udid": null, "audio": true}` | Start (all fields optional; defaults to the device the app is connected to). Returns the status once the picture is flowing |
 | `POST /api/screen/stop` | `{}` | Stop |
 | `POST /api/screen/input` | one input, see below | Tap, swipe, press a button or type |
@@ -128,10 +128,10 @@ The screen as elements, read from the phone's accessibility service: no mirrorin
 
 | Method and path | Body | What it does |
 |---|---|---|
-| `GET /api/ui/tree?full=true&all=true&offscreen=true` | | The app in front (`app.name` null: a system surface such as the Home Screen, Control Centre, the lock screen or a system alert), `focused` (the field with the keyboard) and `elements`: `id`, `role`, `label`, `value`, `identifier`, `hint`, `frame` (`[x, y, w, h]` in points), `x`, `y` (where to touch it, as fractions for `/api/screen/input`), `parent`, and `enabled`, `selected`, `focused` when they apply. `full` waits for identifiers and hints; `all` adds the apps behind; `offscreen` keeps elements scrolled out of view |
+| `GET /api/ui/tree?full=true&all=true&offscreen=true` | | The app in front (`app.name` null: a system surface such as the Home Screen, Control Centre, the lock screen or a system alert), `focused` (the field with the keyboard) and `elements`: `id`, `role`, `label`, `value`, `identifier`, `hint`, `frame` (`[x, y, w, h]` in points), `x`, `y` (where to touch it, as fractions for `/api/screen/input`), `parent`, and `enabled`, `selected`, `focused` when they apply. `locked: true` when the iPhone is locked (Lock Screen). `full` waits for identifiers and hints; `all` adds the apps behind; `offscreen` keeps elements scrolled out of view |
 | `POST /api/ui/find` | `{"selector": "label~=Wi"}` | Every element the selector matches: `{"count", "matches"}` |
 | `POST /api/ui/tap` | `{"selector": "General", "long_press_ms": null, "read": true}` | Taps the one element the selector names, then reads the screen again: `{"outcome", "element", "screen_changed", "app_changed", "screen"}` |
-| `POST /api/ui/type` | `{"text": "café", "selector": "Search", "clear": false, "submit": false}` | Types into the field the selector names (tapped first) or the focused one; answers its `value` afterwards |
+| `POST /api/ui/type` | `{"text": "café", "selector": "Search", "clear": false, "submit": false}` | Types into the field the selector names (tapped first) or the focused one; answers its `value` afterwards, and `value_changed: false` when the field shows what it showed before (the text may not have arrived) |
 | `POST /api/ui/scroll` | `{"direction": "down", "until": "Privacy", "within": null, "max": 8}` | Scrolls once, or until `until` is on screen: `{"found", "scrolls", "at_end", "element"}`. `direction` is where the content goes |
 | `POST /api/ui/wait_for` | `{"selector": "Done", "gone": false, "timeout_ms": 10000}` | Waits until the element appears (or disappears): `{"met", "waited_ms", "element"}` |
 | `POST /api/ui/capture` | | Saves what the phone sent for the screen as it is now (`ax-<time>-initial.bin`, `-additional.bin`) to the same folder as screenshots, for bug reports. The files hold the text on the screen |
@@ -170,7 +170,7 @@ iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server:
 
 \* Standalone app only: the browser edition doesn't offer these tools.
 
-The list and descriptions are in [`ui/mcp-tools.json`](../ui/mcp-tools.json), the guide in [`ui/mcp-guide.md`](../ui/mcp-guide.md). The app must be open. The names the tools had before they were grouped (`tap`, `set_location`, `start_mirroring` …) still work for now, but agents only see the new ones.
+The list and descriptions are in [`ui/mcp-tools.json`](../ui/mcp-tools.json), the guide in [`ui/mcp-guide.md`](../ui/mcp-guide.md). The app must be open. The names the tools had before they were grouped (`tap`, `set_location`, `start_mirroring` …) still work for now, but agents only see the new ones, so AI apps that only call the tools they are shown (Claude Code, for one) need the new names. The Claude Code plugin uses them from version 1.1.0: update it if your agent still tries the old ones.
 
 **Fewer tools.** Some AI apps work better with fewer tools. Choose the groups in *Settings › AI agents*, or put them in the address: `http://127.0.0.1:8766/mcp?toolsets=location,screen` (with `--mcp`: `--mcp --tools location,screen`). The tools that are always there come with any choice.
 
