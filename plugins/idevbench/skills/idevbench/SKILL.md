@@ -28,6 +28,14 @@ The `idevbench` tools control a real iPhone connected to this computer, through 
 - `app.name` null means one of the system's surfaces is in front: the Home Screen, Control Centre, the lock screen, or a system alert (for example a permission prompt). Banners and notifications may not show in the tree; take a screenshot if a tap seems blocked.
 - Don't type passwords or codes the user hasn't given you, and confirm with the user before sending, buying, deleting or posting anything.
 
+**The person can see and stop you.** In the standalone app, each step you take shows on their screen. A `not_sent` answer's `code` says why nothing was sent:
+
+- `paused`: the person paused agents. Stop, tell them, and wait for them to resume; don't retry on your own.
+- `user_active`: the person is using the iPhone's screen right now. `wait` a few seconds, read the screen again, then go on from what it shows.
+- `reconnecting`: the iPhone went away for a moment (a cable or Wi-Fi), and mirroring is getting it back. `wait`, then read the screen again.
+
+If you lose track of what you already did (a long task, a new conversation), read `agent_activity` before repeating anything.
+
 Positions are fractions of the screenshot: `x = pixel x / width`, `y = pixel y / height` (0,0 top left). Aim for the centre of a control. Avoid the top ~5% (status bar) and bottom ~3% (home indicator) unless you mean a system gesture.
 
 | Want | Tool |

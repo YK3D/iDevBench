@@ -38,8 +38,11 @@ function errorText(data, status) {
   return typeof msg === "string" && msg ? msg : `Request failed (HTTP ${status})`;
 }
 
+// Marks the app's own requests: they are the person's, so the app neither logs them as an
+// agent's nor holds them back while agents are paused.
+const APP_CLIENT = { "x-idevbench-client": "app" };
 async function api(path, opts = {}) {
-  const init = { method: opts.method || (opts.body !== undefined ? "POST" : "GET"), headers: {} };
+  const init = { method: opts.method || (opts.body !== undefined ? "POST" : "GET"), headers: { ...APP_CLIENT } };
   if (opts.body instanceof FormData) init.body = opts.body;
   else if (opts.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
@@ -55,7 +58,7 @@ async function api(path, opts = {}) {
 // POST that streams NDJSON progress lines ({type: "progress" | "result" | "error"}); returns the result.
 // A plain JSON answer (a validation error, or a server without streaming) is handled like api().
 async function apiStream(path, body, onProgress, signal) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...APP_CLIENT }, body: JSON.stringify(body), signal });
   const ct = r.headers.get("content-type") || "";
   if (!ct.includes("ndjson") || !r.body) {
     const data = ct.includes("json") ? await r.json() : await r.text();
@@ -3249,6 +3252,9 @@ function applyFeatures(f) {
   if (f.tunnel_helper === false) { const b = $("btn-tunneld"); if (b) b.closest(".tool").remove(); }
   if (f.phone_clipboard !== true) $("btn-mirror-copy").remove();
   mirror.clipboard = f.phone_clipboard === true;
+  agent.on = f.agent_activity === true;
+  if (agent.on) { $("sec-agent").hidden = false; agentOpen(); }
+  else { $("agent-banner").remove(); $("sec-agent").remove(); }
 }
 
 // ------------------------------------------------------------------ status polling
@@ -3363,21 +3369,24 @@ function renderMirror(s) {
   const before = mirrorTurn();
   if ((s.rotation || 0) !== (mirror.status.rotation || 0)) mirror.turn = 0; // the phone says which way it is now
   mirror.status = s;
-  const on = s.state === "on", busy = s.state === "starting";
-  $("btn-mirror").textContent = on ? "Stop mirroring" : busy ? "Starting…" : "Start mirroring";
-  $("btn-mirror").classList.toggle("primary", !on);
+  // `back`: the iPhone went away after mirroring ran; the app is trying to get it back.
+  const on = s.state === "on", busy = s.state === "starting", back = s.state === "reconnecting";
+  $("btn-mirror").textContent = on || back ? "Stop mirroring" : busy ? "Starting…" : "Start mirroring";
+  $("btn-mirror").classList.toggle("primary", !on && !back);
   $("btn-mirror").disabled = busy;
+  $("mirror-screen").classList.toggle("reconnecting", back);
   const box = $("mirror-status");
-  box.className = "status" + (on ? " ok" : s.state === "error" ? " warn" : "");
+  box.className = "status" + (on ? " ok" : s.state === "error" || back ? " warn" : "");
   box.textContent = on
     ? `Mirroring${s.width ? ` · ${s.width}×${s.height}` : ""}${s.audio ? " · with sound" : ""}${s.note ? `. ${s.note}` : ""}`
-    : s.state === "error" ? s.error : busy ? "Starting… (unlock the iPhone)" : "Not mirroring";
+    : back ? s.note || "Reconnecting…" : s.state === "error" ? s.error : busy ? "Starting… (unlock the iPhone)" : "Not mirroring";
   for (const b of $("mirror-tools").querySelectorAll("button")) b.disabled = !on && b.id !== "btn-mirror-stats";
   $("mirror-empty").textContent = on && s.simulated ? "Simulator: there is no real screen. Clicks and keys are accepted and ignored."
-    : on ? "Waiting for the picture…" : s.state === "error" ? s.error : busy ? "Starting… Unlock the iPhone." : "Press Start mirroring to see the iPhone's screen here.";
+    : on ? "Waiting for the picture…" : back ? s.note || "Reconnecting…" : s.state === "error" ? s.error
+    : busy ? "Starting… Unlock the iPhone." : "Press Start mirroring to see the iPhone's screen here.";
   if (mirrorTurn() !== before) turnPicture((mirrorTurn() - before + 360) % 360);
   renderMirrorDevice();
-  if (on) mirrorOpen();
+  if (on || back) mirrorOpen(); // while reconnecting, the last picture stays and the new one follows
   else if (!busy) mirrorClose();
 }
 
@@ -3516,7 +3525,7 @@ function mirrorFrame(data, v) {
 
 function mirrorOpen() {
   if (mirror.ws) return;
-  const ws = new WebSocket(`ws://${location.host}/api/screen/ws`);
+  const ws = new WebSocket(`ws://${location.host}/api/screen/ws?client=app`); // the person's own input
   ws.binaryType = "arraybuffer";
   mirror.ws = ws;
   ws.onmessage = (e) => {
@@ -3532,7 +3541,7 @@ function mirrorOpen() {
     else if (kind === 3) mirrorAudio(v);
     else if (kind === 2) mirrorFrame(e.data, v);
   };
-  ws.onclose = () => { if (mirror.ws === ws) { mirror.ws = null; if (mirror.status.state === "on") setTimeout(mirrorOpen, 1000); } };
+  ws.onclose = () => { if (mirror.ws === ws) { mirror.ws = null; if (["on", "reconnecting"].includes(mirror.status.state)) setTimeout(mirrorOpen, 1000); } };
 }
 
 function mirrorClose() {
@@ -3550,7 +3559,7 @@ function mirrorClose() {
 }
 
 $("btn-mirror").onclick = guard(async () => {
-  if (mirror.status.state === "on") { renderMirror(await api("/api/screen/stop", { body: {} })); return; }
+  if (["on", "reconnecting"].includes(mirror.status.state)) { renderMirror(await api("/api/screen/stop", { body: {} })); return; }
   const audio = $("mirror-audio").checked;
   if (audio && !mirror.audio) {
     // Created on the click: browsers only allow sound that starts from a user action.
@@ -3573,6 +3582,12 @@ $("btn-mirror").onclick = guard(async () => {
 // ---- positions: the picture as shown (turned upright) vs. the phone's own screen
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
 // A point on the picture (fractions, 0..1) -> the same point on the phone's native screen.
+// A point on the phone's native screen -> the same point on the picture as shown (toPhone, reversed).
+function fromPhone(x, y) {
+  const turn = mirrorTurn();
+  const p = turn === 90 ? [1 - y, x] : turn === 180 ? [1 - x, 1 - y] : turn === 270 ? [y, 1 - x] : [x, y];
+  return { u: p[0], v: p[1] };
+}
 function toPhone(u, v) {
   const turn = mirrorTurn();
   const p = turn === 90 ? [v, 1 - u] : turn === 180 ? [1 - u, 1 - v] : turn === 270 ? [1 - v, u] : [u, v];
@@ -3596,8 +3611,10 @@ function moveCursor(e) {
 mc.addEventListener("pointerenter", (e) => { moveCursor(e); cursorDot.hidden = false; });
 mc.addEventListener("pointerleave", () => { if (!mirror.down) cursorDot.hidden = true; });
 
-// A faint trail behind a dragging finger, fading in a quarter of a second.
-const trail = { pts: [], raf: 0 };
+// A faint trail behind a dragging finger, fading in a quarter of a second; and rings where an
+// agent touched (a line for a swipe), fading in under a second.
+const trail = { pts: [], raf: 0, marks: [] };
+const MARK_LIFE = 900;
 function addTrail(e) {
   const r = mc.getBoundingClientRect();
   trail.pts.push({ x: e.clientX - r.left, y: e.clientY - r.top, t: performance.now() });
@@ -3619,7 +3636,21 @@ function drawTrail() {
     ctx.lineTo(b.x * dpr, b.y * dpr);
     ctx.stroke();
   }
-  trail.raf = trail.pts.length ? requestAnimationFrame(drawTrail) : 0;
+  trail.marks = trail.marks.filter((m) => now - m.t < MARK_LIFE);
+  if (trail.marks.length) {
+    const mr = mc.getBoundingClientRect(), tr = tc.getBoundingClientRect();
+    const at = (p) => [(mr.left - tr.left + p.u * mr.width) * dpr, (mr.top - tr.top + p.v * mr.height) * dpr];
+    for (const m of trail.marks) {
+      const f = (now - m.t) / MARK_LIFE, [x, y] = at(m.pts[0]);
+      ctx.strokeStyle = `rgba(90, 170, 255, ${0.95 * (1 - f)})`;
+      ctx.lineWidth = 3 * dpr;
+      ctx.beginPath();
+      ctx.arc(x, y, (9 + 14 * f) * dpr, 0, Math.PI * 2);
+      ctx.stroke();
+      if (m.pts[1]) { const [x2, y2] = at(m.pts[1]); ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x2, y2); ctx.stroke(); }
+    }
+  }
+  trail.raf = trail.pts.length || trail.marks.length ? requestAnimationFrame(drawTrail) : 0;
 }
 
 mc.addEventListener("pointerdown", (e) => {
@@ -3749,7 +3780,7 @@ async function asPng(blob) {
   return new Promise((ok) => c.toBlob(ok, "image/png"));
 }
 $("btn-mirror-copy").onclick = guard(async () => {
-  const r = await fetch("/api/clipboard?image=1");
+  const r = await fetch("/api/clipboard?image=1", { headers: APP_CLIENT });
   const type = r.headers.get("content-type") || "";
   if (r.ok && type.startsWith("image/")) {
     await navigator.clipboard.write([new ClipboardItem({ "image/png": await asPng(await r.blob()) })]);
@@ -3773,7 +3804,7 @@ $("btn-mirror-copy").onclick = guard(async () => {
 // ---- screenshots and recordings: saved by the app to the folder chosen in Settings › Mirroring
 const stamp = () => new Date().toISOString().slice(0, 23).replace(/[-:]/g, "").replace("T", "-").replace(".", "");
 async function saveCapture(blob, name) {
-  const r = await fetch(`/api/screen/save?name=${encodeURIComponent(name)}`, { method: "POST", body: blob });
+  const r = await fetch(`/api/screen/save?name=${encodeURIComponent(name)}`, { method: "POST", headers: APP_CLIENT, body: blob });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(errorText(data, r.status));
   toast(`Saved to ${data.path}`);
@@ -3893,6 +3924,94 @@ function renderAgentToolsets(sets) {
   }));
 }
 $("btn-agent-setup").onclick = () => openSettings("agents");
+
+// ------------------------------------------------------------------ agent activity (standalone app)
+// What AI agents and other programs do with the iPhone, live from /api/agent/ws, and Pause. The
+// banner shows in both sections while an agent is at work (or paused); the list is under Mirroring.
+const agent = { on: false, ws: null, paused: false, entries: [], lastAt: 0, timer: 0, captionTimer: 0 };
+const AGENT_RECENT = 15000;
+const OUTCOMES = { done: "Done", ok: "Done", not_sent: "Not sent", unknown: "Unknown: look before trying again", error: "Failed", note: "" };
+function agentOpen() {
+  if (agent.ws) return;
+  const ws = new WebSocket(`ws://${location.host}/api/agent/ws`);
+  agent.ws = ws;
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "hello") {
+      agent.paused = m.paused;
+      agent.entries = m.entries;
+      agent.lastAt = Math.max(0, ...m.entries.filter((x) => x.source !== "app").map((x) => x.at));
+    } else if (m.type === "state") agent.paused = m.paused;
+    else if (m.type === "cleared") agent.entries = [];
+    else if (m.type === "entry") {
+      agent.entries.push(m.entry);
+      if (agent.entries.length > 500) agent.entries.shift();
+      if (m.entry.source !== "app") { agent.lastAt = Date.now(); agentShow(m.entry); }
+    }
+    renderAgent();
+  };
+  ws.onclose = () => { if (agent.ws === ws) { agent.ws = null; setTimeout(agentOpen, 2000); } };
+}
+function agentItem(e) {
+  const time = new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const li = el("li", { class: e.outcome });
+  li.append(
+    el("span", { class: "dot", title: OUTCOMES[e.outcome] || e.outcome }),
+    el("span", { textContent: (e.source === "api" ? "Another program: " : "") + e.caption }),
+    el("time", { textContent: time, title: e.ms != null ? `Took ${e.ms} ms` : "" }),
+  );
+  // Refusals the person caused, in their words; anything else as the app answered the agent.
+  const why = { paused: "Agents were paused.", user_active: "You were using the screen.", reconnecting: "Mirroring was reconnecting." }[e.code] || e.detail;
+  if (["not_sent", "unknown", "error"].includes(e.outcome) && why) li.append(el("span", { class: "why", textContent: `${OUTCOMES[e.outcome]}. ${why}` }));
+  return li;
+}
+function renderAgent() {
+  if (!agent.on) return;
+  const recent = Date.now() - agent.lastAt < AGENT_RECENT;
+  const last = agent.entries.findLast((x) => x.source !== "app");
+  $("agent-banner").hidden = !agent.paused && !recent;
+  $("agent-banner").classList.toggle("paused", agent.paused);
+  $("agent-banner-text").textContent = agent.paused ? "AI agents are paused." : last ? `AI agent: ${last.caption}` : "";
+  $("agent-banner-text").title = agent.paused ? "Paused agents can't read or touch the iPhone. A route they started keeps playing." : $("agent-banner-text").textContent;
+  $("btn-agent-banner").textContent = agent.paused ? "Resume" : "Pause";
+  $("btn-agent-pause").textContent = agent.paused ? "Resume agents" : "Pause agents";
+  $("btn-agent-pause").classList.toggle("primary", agent.paused);
+  $("agent-sub").textContent = agent.paused ? "Paused" : recent ? "Working" : "";
+  $("agent-feed").replaceChildren(...agent.entries.slice(-100).reverse().map(agentItem));
+  $("agent-empty").hidden = agent.entries.length > 0;
+  clearTimeout(agent.timer);
+  if (recent && !agent.paused) agent.timer = setTimeout(renderAgent, AGENT_RECENT - (Date.now() - agent.lastAt) + 50);
+}
+// On the mirrored screen: what the agent just did, and where it touched.
+function agentShow(e) {
+  if (!document.body.classList.contains("mode-screen")) return;
+  const c = $("mirror-caption");
+  c.textContent = `${e.source === "api" ? "Program" : "Agent"}: ${e.caption}${e.outcome === "not_sent" ? " (not sent)" : ""}`;
+  c.classList.add("show");
+  clearTimeout(agent.captionTimer);
+  agent.captionTimer = setTimeout(() => c.classList.remove("show"), 2500);
+  if (e.points && e.points.length && mirror.status.state === "on") {
+    trail.marks.push({ pts: e.points.map(([x, y]) => fromPhone(x, y)), t: performance.now() });
+    if (!trail.raf) trail.raf = requestAnimationFrame(drawTrail);
+  }
+}
+const agentPause = guard(async () => {
+  const s = await api("/api/agent/pause", { body: { paused: !agent.paused } });
+  agent.paused = s.paused;
+  renderAgent();
+});
+$("btn-agent-banner").onclick = agentPause;
+$("btn-agent-pause").onclick = agentPause;
+$("btn-agent-clear").onclick = guard(() => api("/api/agent/clear", { body: {} }));
+$("btn-agent-export").onclick = guard(async () => {
+  const log = await api("/api/agent?limit=500");
+  const body = JSON.stringify({ exported: new Date().toISOString(), ...log }, null, 1);
+  await saveCapture(new Blob([body], { type: "application/json" }), `agent-activity-${stamp().slice(0, 13)}.json`);
+});
+$("btn-agent-capture").onclick = guard(async () => {
+  const { paths } = await api("/api/ui/capture", { body: {} });
+  toast(`Saved to ${paths.join(" and ")}`);
+});
 $("btn-agent-copy").onclick = guard(async () => {
   if (!$("agent-prompt").value) await renderAgentSetup();
   await navigator.clipboard.writeText($("agent-prompt").value);

@@ -69,6 +69,9 @@ struct AxState {
     closed: bool,
     /// Answers to `ask`, newest last, until the asker takes them.
     answers: VecDeque<(Instant, Answer)>,
+    /// The newest first-pass and second-pass dumps as the phone sent them (for bug reports and
+    /// test recordings).
+    raw: (Option<Arc<Vec<u8>>>, Option<Arc<Vec<u8>>>),
 }
 
 enum Cmd {
@@ -130,9 +133,20 @@ impl AxSub {
                         let arrived = Instant::now();
                         // Off the runtime's thread: a payload that takes long to unfold must not
                         // stall the tunnel.
-                        let parsed = tokio::task::spawn_blocking(move || Payload::parse(&bytes)).await;
+                        let raw = Arc::new(bytes);
+                        let parse = raw.clone();
+                        let parsed = tokio::task::spawn_blocking(move || Payload::parse(&parse)).await;
                         let dump = match parsed {
-                            Ok(Ok(Payload::Dump(dump))) => dump,
+                            Ok(Ok(Payload::Dump(dump))) => {
+                                let mut s = task_state.lock().unwrap();
+                                match dump.kind {
+                                    DumpKind::Initial => s.raw.0 = Some(raw),
+                                    DumpKind::Additional => s.raw.1 = Some(raw),
+                                    DumpKind::Other(_) => {}
+                                }
+                                drop(s);
+                                dump
+                            }
                             Ok(Ok(Payload::Notification(_))) => continue,
                             Ok(Ok(Payload::Answer(a))) => {
                                 let mut s = task_state.lock().unwrap();
@@ -245,6 +259,11 @@ impl AxSub {
                 _ => return None,
             }
         }
+    }
+
+    /// The newest first-pass and second-pass dumps as the phone sent them.
+    pub fn raw(&self) -> (Option<Arc<Vec<u8>>>, Option<Arc<Vec<u8>>>) {
+        self.state.lock().unwrap().raw.clone()
     }
 
     pub fn seq(&self) -> u64 {

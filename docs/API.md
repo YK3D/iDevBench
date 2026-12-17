@@ -32,13 +32,13 @@ Needs iOS 27 or newer. The phone only accepts touches and keys while mirroring r
 
 | Method and path | Body | What it does |
 |---|---|---|
-| `GET /api/screen` | | Status: `state` (`off`, `starting`, `on`, `error`), `error`, `simulated`, `width`, `height` (screen pixels), `audio`, `note`, `rotation` (see below) |
+| `GET /api/screen` | | Status: `state` (`off`, `starting`, `on`, `reconnecting`, `error`), `error`, `simulated`, `width`, `height` (screen pixels), `audio`, `note`, `rotation` (see below) |
 | `POST /api/screen/start` | `{"driver": "pmd3", "udid": null, "audio": true}` | Start (all fields optional; defaults to the device the app is connected to). Returns the status once the picture is flowing |
 | `POST /api/screen/stop` | `{}` | Stop |
 | `POST /api/screen/input` | one input, see below | Tap, swipe, press a button or type |
 | `GET /api/screen/screenshot` | | A PNG of the screen, taken by the phone. In the standalone app this works without mirroring (iOS 17 or newer) |
 | `GET /api/screen/ws` | WebSocket | Live picture, sound and status; send inputs on it too |
-| `POST /api/screen/save?name=<file>` | the file | Saves a screenshot or recording (`.png`, `.mp4`, `.webm`) to the folder chosen in *Settings › Mirroring* (Downloads by default); answers `{"path": ...}` |
+| `POST /api/screen/save?name=<file>` | the file | Saves a screenshot, recording or export (`.png`, `.mp4`, `.webm`, `.json`, `.bin`) to the folder chosen in *Settings › Mirroring* (Downloads by default); answers `{"path": ...}` |
 | `GET /api/screen/perf` | | The iPhone's `cpu` (% of all cores), `cores`, `memory_used` and `memory_total` (bytes), `gpu` (%), `fps` (its own frame rate), `battery` (%), `charging`, `battery_temp` (°C). Null until measured: the first request starts measuring |
 
 ### Inputs
@@ -134,10 +134,26 @@ The screen as elements, read from the phone's accessibility service: no mirrorin
 | `POST /api/ui/type` | `{"text": "café", "selector": "Search", "clear": false, "submit": false}` | Types into the field the selector names (tapped first) or the focused one; answers its `value` afterwards |
 | `POST /api/ui/scroll` | `{"direction": "down", "until": "Privacy", "within": null, "max": 8}` | Scrolls once, or until `until` is on screen: `{"found", "scrolls", "at_end", "element"}`. `direction` is where the content goes |
 | `POST /api/ui/wait_for` | `{"selector": "Done", "gone": false, "timeout_ms": 10000}` | Waits until the element appears (or disappears): `{"met", "waited_ms", "element"}` |
+| `POST /api/ui/capture` | | Saves what the phone sent for the screen as it is now (`ax-<time>-initial.bin`, `-additional.bin`) to the same folder as screenshots, for bug reports. The files hold the text on the screen |
 
 **Selectors.** A plain string is a label: `General` (a row labelled `Wi-Fi, HomeNet` also matches `Wi-Fi`). Or terms joined by spaces: `label="exact"`, `label~=part` (any case), `label/regex/`, the same for `value` and `id` (an element's `id` from the tree, or the app's accessibility identifier), `role=button`, `within="<selector>"` (inside another element), `index=N` (the Nth match). The same terms work as JSON: `{"label_contains": "Wi", "role": "button"}`.
 
-**Outcomes.** Actions answer `outcome`: `done` (the input went out), `not_sent` (nothing reached the phone; HTTP 409 with `code`: `not_found`, `ambiguous`, `disabled`, `no_point`, `no_control`, `no_field`, and `candidates` to choose from) or `unknown` (HTTP 502: an error while sending, so it may or may not have happened; read the screen before trying again). `/api/screen/input` answers `"outcome": "done"` too.
+**Outcomes.** Actions answer `outcome`: `done` (the input went out), `not_sent` (nothing reached the phone; HTTP 409 with `code`: `not_found`, `ambiguous`, `disabled`, `no_point`, `no_control`, `no_field`, `paused`, `user_active`, `reconnecting`, and `candidates` to choose from) or `unknown` (HTTP 502: an error while sending, so it may or may not have happened; read the screen before trying again). `/api/screen/input` answers `"outcome": "done"` too.
+
+## Agent activity (standalone app)
+
+What AI agents and other programs do with the iPhone shows live in the app (a banner, and *Agent activity* under Mirroring), and the person can pause them. The browser edition answers `501`.
+
+| Method and path | Body | What it does |
+|---|---|---|
+| `GET /api/agent?limit=30` | | `{"paused", "entries"}`, oldest first (the newest 500 are kept, in memory only). An entry has `id`, `at` (ms since 1970), `source` (`agent` for MCP, `api` for another program, `app` for the app's notes such as "Paused by you" or "Mirroring reconnected after 12 s"), `tool`, `caption`, `args` (typed text and clipboard contents are replaced by their length, images left out), `outcome` (`done`, `not_sent`, `unknown`, `ok`, `error`, `note`), `code`, `detail`, `ms`, `changed` and `points` (where it touched, as fractions of the phone's screen) |
+| `GET /api/agent/ws` | WebSocket | `{"type": "hello", "paused", "entries"}`, then `entry`, `state` (`paused`) and `cleared` messages |
+| `POST /api/agent/pause` | `{"paused": true}` | Pauses agents or lets them go on |
+| `POST /api/agent/clear` | | Empties the list |
+
+**Who is an agent.** The app's own window marks its requests with the header `x-idevbench-client: app` (its screen WebSocket with `?client=app`). Everything else that uses a route an MCP tool uses counts as an agent's or another program's: logged, refused while paused (`409`, `"code": "paused"`, reads included), and for touches, typing and opening or closing apps, held back while the person is using the Mirroring view (`"code": "user_active"`: a finger down, or their last input less than 2 seconds ago). The header is a label for the app's own requests, not a security boundary. Pausing doesn't stop a route that is already playing.
+
+**Mirroring that loses the iPhone.** If the iPhone goes away after mirroring started (a cable pulled, Wi-Fi gone), the status turns `reconnecting` and the app tries again after 2, 4 and 8 seconds, then every 15 seconds, for 2 minutes. Inputs meanwhile are refused (`"code": "reconnecting"`), never kept for later.
 
 ## AI agents (MCP)
 
@@ -145,7 +161,7 @@ iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server:
 
 | Group | Tools |
 |---|---|
-| Always there | `guide` (teaches the agent how to work with the phone; no skill files to install), `device_status`, `device_doctor`\*, `wait` |
+| Always there | `guide` (teaches the agent how to work with the phone; no skill files to install), `device_status`, `device_doctor`\*, `agent_activity`\*, `wait` |
 | `device` | `device_list`, `device_connect`, `device_disconnect`, `device_mount_image`, `device_reveal_developer_mode`, `device_performance`, `device_clipboard_read`\*, `device_clipboard_write`\* |
 | `location` | `location_search`, `location_parse_link`, `location_set`, `location_clear`, `location_drive_route`, `location_play_track`, `location_playback`, `location_seek`, `location_playback_options`, `location_joystick`, `location_favourites` |
 | `screen` | `screen_start`, `screen_stop`, `screen_status`, `screen_screenshot`, `screen_tap`, `screen_long_press`, `screen_swipe`, `screen_gesture`, `screen_button`, `screen_type`, `screen_key`, `screen_refresh` |

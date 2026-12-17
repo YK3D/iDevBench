@@ -316,7 +316,9 @@ async def status():
         "version": __version__,
         "app": "browser",
         "feature_test": None,
-        "features": {"cli_driver": True, "tunnel_helper": True, "multi_device": True, "wifi": True, "phone_clipboard": False},
+        "features": {"cli_driver": True, "tunnel_helper": True, "multi_device": True, "wifi": True, "phone_clipboard": False,
+                     "agent_activity": False},
+        "agent": {"paused": False},
         "driver": s.driver_key,
         "drivers": [{"key": k, "label": v.label, "live": v.live} for k, v in s.drivers.items()],
         "device": d.info.to_dict() if d.info else None,
@@ -1035,6 +1037,8 @@ STANDALONE_ONLY = "Not available in the browser edition; use the standalone app 
 @app.api_route("/api/apps", methods=["GET"])
 @app.api_route("/api/apps/{rest:path}", methods=["GET", "POST"])
 @app.api_route("/api/clipboard", methods=["GET", "POST"])
+@app.api_route("/api/agent", methods=["GET"])
+@app.api_route("/api/agent/{rest:path}", methods=["GET", "POST"])
 async def standalone_only():
     raise HTTPException(501, STANDALONE_ONLY)
 

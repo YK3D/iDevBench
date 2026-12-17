@@ -523,6 +523,8 @@ class Screen:
         return dict(self.status)
 
     def _require(self) -> Optional["_Live"]:
+        if self.status["state"] == "reconnecting":
+            raise ScreenError(RECONNECTING)
         if self.status["state"] != "on":
             raise ScreenError("Screen mirroring is not running. Start it first.")
         return self._live
@@ -555,6 +557,7 @@ class Screen:
     async def _run(self, session: int, udid: Optional[str], audio: bool, ready: asyncio.Future) -> None:
         error = None
         restarts, last_restart = 0, 0.0
+        lost: Optional[list] = None  # [since, tries] once the stream had run and then lost the iPhone
         try:
             while True:
                 try:
@@ -562,6 +565,9 @@ class Screen:
                         live = _Live(self, session)
                         await live.open(stack, udid, audio)
                         self._live = live
+                        if lost is not None:
+                            log.info("Mirroring reconnected after %d s.", time.monotonic() - lost[0])
+                            lost = None
                         if not ready.done():
                             ready.set_result(None)
                         await live.loop()
@@ -573,19 +579,66 @@ class Screen:
                         if restarts > MAX_RESTARTS:
                             raise ScreenError("The iPhone stopped sending its screen. Unlock it, then start mirroring again.") from None
                     self._set(session, note="Reconnecting to the iPhone's screen…")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - it ran and then lost the iPhone: keep trying for a while
+                    self._live = None
+                    if not ready.done():
+                        raise  # it never ran: say why at once, as before
+                    message = _message(e).rstrip(".")
+                    if lost is None:
+                        lost = [time.monotonic(), 0]
+                        log.info("Mirroring lost the iPhone: %s", message)
+                    lost[1] += 1
+                    wait = retry_after(lost[1], time.monotonic() - lost[0])
+                    if wait is None:
+                        raise ScreenError(f"Lost the iPhone and couldn't reconnect within {int(RECONNECT_FOR) // 60} minutes ({message}). "
+                                          "Plug it in, unlock it and start mirroring again.") from None
+                    self.perf = empty_perf()
+                    self._set(session, state="reconnecting", note="Reconnecting… Plug the iPhone back in and unlock it.")
+                    await asyncio.sleep(wait)
         except asyncio.CancelledError:
             raise
-        except ScreenError as e:
-            error = str(e)
         except Exception as e:  # noqa: BLE001 - shown to the user
-            log.exception("screen mirroring failed")
-            from .device.pmd3 import _friendly
-
-            error = _friendly(e)
+            if not isinstance(e, ScreenError):
+                log.exception("screen mirroring failed")
+            error = _message(e)
         finally:
             if not ready.done():
                 ready.set_exception(ScreenError(error or "Screen mirroring stopped."))
             self._ended(session, error)
+
+
+# How long the phone gets to start sending a stream. A locked phone can keep the request waiting;
+# without a limit, a restart or a try to reconnect could wait for ever.
+START_LIMIT = 30.0
+
+
+async def _within_start_limit(what: str, start) -> Any:
+    try:
+        return await asyncio.wait_for(start, START_LIMIT)
+    except asyncio.TimeoutError:
+        raise ScreenError(f"The iPhone didn't start sending its {what} within {int(START_LIMIT)} s. Unlock it and try again.") from None
+
+
+def _message(e: BaseException) -> str:
+    if isinstance(e, ScreenError):
+        return str(e)
+    from .device.pmd3 import _friendly
+
+    return _friendly(e)
+
+
+RECONNECT_FOR = 120.0  # seconds a session that ran keeps trying to get the iPhone back
+RECONNECTING = "The iPhone's screen is reconnecting, so nothing was sent. Try again in a moment."
+
+
+def retry_after(attempt: int, lost_for: float) -> Optional[float]:
+    """After the iPhone went away (``lost_for`` seconds ago): seconds to wait before try number
+    ``attempt`` (from 1), or None to give up. 2, 4, 8, then every 15 s, for RECONNECT_FOR."""
+    if lost_for >= RECONNECT_FOR:
+        return None
+    return float(min(2 ** min(max(attempt, 1), 4), 15))
 
 
 MEDIA_IN_USE_CODE = 9022
@@ -689,9 +742,12 @@ class _Live:
         sid = uuid.uuid4()
         try:
             # The audio stream goes first: it sets up the screen-sharing session the video joins.
-            a = await self.display.start_audio_stream(receiver_ip, self.audio_rx.port, self.sender_ip, client_session_id=sid)
+            a = await _within_start_limit("sound", self.display.start_audio_stream(receiver_ip, self.audio_rx.port, self.sender_ip, client_session_id=sid))
             # shortcut: display 1 is the built-in screen; foldables with two panels would need the active one.
-            v = await self.display.start_video_stream(receiver_ip, self.video.port, self.sender_ip, display_id=1, client_session_id=sid)
+            v = await _within_start_limit("screen", self.display.start_video_stream(receiver_ip, self.video.port, self.sender_ip, display_id=1,
+                                                                                    client_session_id=sid))
+        except ScreenError:
+            raise
         except Exception as e:
             if getattr(e, "code", None) == MEDIA_IN_USE_CODE:
                 raise ScreenError("The iPhone won't share its screen while an app uses the camera or microphone "

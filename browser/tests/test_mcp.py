@@ -96,14 +96,17 @@ def test_standalone_only_tools_are_left_out(rpc, monkeypatch):
 
 def test_apps_and_clipboard_are_standalone_only(rpc):
     listed = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
-    assert not listed & {"apps_list", "apps_launch", "apps_terminate", "device_clipboard_read", "device_clipboard_write", "device_doctor", "ui_tree", "ui_tap", "ui_type", "ui_scroll", "ui_find", "ui_wait_for"}
+    assert not listed & {"apps_list", "apps_launch", "apps_terminate", "device_clipboard_read", "device_clipboard_write", "device_doctor", "ui_tree", "ui_tap", "ui_type", "ui_scroll", "ui_find", "ui_wait_for", "agent_activity"}
     assert call(rpc, "apps_list")["isError"]
     c = rpc.client
-    for method, path in [("get", "/api/doctor"), ("get", "/api/ui/tree"), ("post", "/api/ui/tap"), ("get", "/api/apps"), ("post", "/api/apps/launch"), ("post", "/api/apps/terminate"), ("get", "/api/clipboard"), ("post", "/api/clipboard")]:
+    for method, path in [("get", "/api/doctor"), ("get", "/api/ui/tree"), ("post", "/api/ui/tap"), ("get", "/api/apps"), ("post", "/api/apps/launch"), ("post", "/api/apps/terminate"), ("get", "/api/clipboard"), ("post", "/api/clipboard"),
+                         ("get", "/api/agent"), ("post", "/api/agent/pause"), ("post", "/api/ui/capture")]:
         r = getattr(c, method)(path)
         assert r.status_code == 501 and "standalone" in r.json()["detail"], path
     sets = {t["id"] for t in c.get("/api/mcp/setup").json()["toolsets"]}
     assert "apps" not in sets and "ui" not in sets
+    status = c.get("/api/status").json()
+    assert status["features"]["agent_activity"] is False and status["agent"] == {"paused": False}
 
 
 def test_tool_file_is_consistent():
@@ -117,6 +120,7 @@ def test_tool_file_is_consistent():
             assert n not in seen, n
             seen.add(n)
         assert set(t.get("editions", ["browser", "standalone"])) <= {"browser", "standalone"}
+        assert t.get("caption"), f"{t['name']} has no caption for the activity log"
 
 
 def test_adds_itself_to_claude_desktop_keeping_other_settings(rpc, tmp_path, monkeypatch):

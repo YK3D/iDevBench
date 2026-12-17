@@ -24,6 +24,7 @@
  "tools": [
   {
    "name": "guide",
+   "caption": "Read the guide",
    "toolset": "core",
    "description": "How to use the iPhone through these tools: the look-act-look loop, positions, scrolling, typing, gestures, routes, what not to do, and the passcode rules. Read it before the first action.",
    "inputSchema": {
@@ -40,11 +41,12 @@
   },
   {
    "name": "device_status",
+   "caption": "Check the app's status",
    "aliases": [
     "get_status"
    ],
    "toolset": "core",
-   "description": "iDevBench's state: the connected iPhone, location playback (state, position, speed) and the app version.",
+   "description": "iDevBench's state: the connected iPhone, location playback (state, position, speed), the app version, and whether the person paused agents (`agent.paused`: then stop and wait).",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -63,12 +65,14 @@
      "version",
      "device",
      "live",
-     "player"
+     "player",
+     "agent"
     ]
    ]
   },
   {
    "name": "device_doctor",
+   "caption": "Check the iPhone's setup",
    "toolset": "core",
    "editions": [
     "standalone"
@@ -88,7 +92,34 @@
    ]
   },
   {
+   "name": "agent_activity",
+   "caption": "Read the activity log",
+   "toolset": "core",
+   "editions": [
+    "standalone"
+   ],
+   "description": "What agents and other programs did with the iPhone through iDevBench, oldest first (the newest `limit`, default 30): each step's caption, outcome (done, not_sent, unknown, ok, error), code and time, plus the app's notes (paused, mirroring lost or back). Read it after losing track of what was already done, before repeating anything. `paused` says whether the person paused agents.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "description": "How many of the newest entries (default 30)."
+     }
+    }
+   },
+   "call": [
+    [
+     "GET",
+     "/api/agent"
+    ]
+   ]
+  },
+  {
    "name": "device_list",
+   "caption": "List the iPhones",
    "aliases": [
     "list_devices"
    ],
@@ -109,6 +140,7 @@
   },
   {
    "name": "device_connect",
+   "caption": "Connect to the iPhone",
    "aliases": [
     "connect_device"
    ],
@@ -151,6 +183,7 @@
   },
   {
    "name": "device_disconnect",
+   "caption": "Disconnect the iPhone",
    "aliases": [
     "disconnect_device"
    ],
@@ -172,6 +205,7 @@
   },
   {
    "name": "device_mount_image",
+   "caption": "Set up the iPhone's developer services",
    "aliases": [
     "mount_developer_image"
    ],
@@ -193,6 +227,7 @@
   },
   {
    "name": "device_reveal_developer_mode",
+   "caption": "Show the Developer Mode switch",
    "aliases": [
     "reveal_developer_mode"
    ],
@@ -214,6 +249,7 @@
   },
   {
    "name": "location_search",
+   "caption": "Search for {q}",
    "aliases": [
     "search_place"
    ],
@@ -240,6 +276,7 @@
   },
   {
    "name": "location_parse_link",
+   "caption": "Read a map link",
    "aliases": [
     "parse_map_link"
    ],
@@ -266,6 +303,7 @@
   },
   {
    "name": "location_set",
+   "caption": "Set the location to {lat}, {lon}",
    "aliases": [
     "set_location"
    ],
@@ -300,6 +338,7 @@
   },
   {
    "name": "location_clear",
+   "caption": "Stop simulating the location",
    "aliases": [
     "clear_location"
    ],
@@ -321,6 +360,7 @@
   },
   {
    "name": "location_drive_route",
+   "caption": "Drive {name|a route}",
    "aliases": [
     "drive_route"
    ],
@@ -427,6 +467,7 @@
   },
   {
    "name": "location_play_track",
+   "caption": "Play {name|a track}",
    "aliases": [
     "play_track"
    ],
@@ -494,6 +535,7 @@
   },
   {
    "name": "location_playback",
+   "caption": "Playback: {action}",
    "aliases": [
     "playback"
    ],
@@ -528,6 +570,7 @@
   },
   {
    "name": "location_seek",
+   "caption": "Jump to {t} s on the route",
    "aliases": [
     "seek_playback"
    ],
@@ -555,6 +598,7 @@
   },
   {
    "name": "location_playback_options",
+   "caption": "Change the playback options",
    "aliases": [
     "playback_options"
    ],
@@ -595,6 +639,7 @@
   },
   {
    "name": "location_joystick",
+   "caption": "Move with the joystick",
    "aliases": [
     "joystick"
    ],
@@ -630,6 +675,7 @@
   },
   {
    "name": "location_favourites",
+   "caption": "Read the saved places",
    "aliases": [
     "list_favourites"
    ],
@@ -656,6 +702,7 @@
   },
   {
    "name": "screen_start",
+   "caption": "Start mirroring",
    "aliases": [
     "start_mirroring"
    ],
@@ -693,6 +740,7 @@
   },
   {
    "name": "screen_stop",
+   "caption": "Stop mirroring",
    "aliases": [
     "stop_mirroring"
    ],
@@ -714,6 +762,7 @@
   },
   {
    "name": "screen_status",
+   "caption": "Check mirroring",
    "aliases": [
     "mirroring_status"
    ],
@@ -734,6 +783,7 @@
   },
   {
    "name": "screen_screenshot",
+   "caption": "Take a screenshot",
    "aliases": [
     "screenshot"
    ],
@@ -754,6 +804,7 @@
   },
   {
    "name": "screen_tap",
+   "caption": "Tap the screen",
    "aliases": [
     "tap"
    ],
@@ -791,6 +842,7 @@
   },
   {
    "name": "screen_long_press",
+   "caption": "Press and hold the screen",
    "aliases": [
     "long_press"
    ],
@@ -833,6 +885,7 @@
   },
   {
    "name": "screen_swipe",
+   "caption": "Swipe on the screen",
    "aliases": [
     "swipe"
    ],
@@ -887,6 +940,7 @@
   },
   {
    "name": "screen_gesture",
+   "caption": "Gesture: {name}",
    "aliases": [
     "gesture"
    ],
@@ -923,6 +977,7 @@
   },
   {
    "name": "screen_button",
+   "caption": "Press {name}",
    "aliases": [
     "press_button"
    ],
@@ -960,6 +1015,7 @@
   },
   {
    "name": "screen_type",
+   "caption": "Type {text}",
    "aliases": [
     "type_text"
    ],
@@ -990,6 +1046,7 @@
   },
   {
    "name": "screen_key",
+   "caption": "Press a key",
    "aliases": [
     "press_key"
    ],
@@ -1024,6 +1081,7 @@
   },
   {
    "name": "screen_refresh",
+   "caption": "Restart the picture",
    "aliases": [
     "refresh_mirroring"
    ],
@@ -1047,6 +1105,7 @@
   },
   {
    "name": "ui_tree",
+   "caption": "Read the screen",
    "toolset": "ui",
    "editions": [
     "standalone"
@@ -1077,6 +1136,7 @@
   },
   {
    "name": "ui_find",
+   "caption": "Look for {selector}",
    "toolset": "ui",
    "editions": [
     "standalone"
@@ -1105,6 +1165,7 @@
   },
   {
    "name": "ui_tap",
+   "caption": "Tap {selector}",
    "toolset": "ui",
    "editions": [
     "standalone"
@@ -1142,6 +1203,7 @@
   },
   {
    "name": "ui_type",
+   "caption": "Type {text}[ into {selector}]",
    "toolset": "ui",
    "editions": [
     "standalone"
@@ -1179,6 +1241,7 @@
   },
   {
    "name": "ui_scroll",
+   "caption": "Scroll {direction}[ until {until} shows]",
    "toolset": "ui",
    "editions": [
     "standalone"
@@ -1226,6 +1289,7 @@
   },
   {
    "name": "ui_wait_for",
+   "caption": "Wait for {selector}",
    "toolset": "ui",
    "editions": [
     "standalone"
@@ -1262,6 +1326,7 @@
   },
   {
    "name": "device_performance",
+   "caption": "Read the iPhone's performance",
    "aliases": [
     "phone_performance"
    ],
@@ -1282,6 +1347,7 @@
   },
   {
    "name": "device_clipboard_read",
+   "caption": "Read the iPhone's clipboard",
    "toolset": "device",
    "editions": [
     "standalone"
@@ -1302,6 +1368,7 @@
   },
   {
    "name": "device_clipboard_write",
+   "caption": "Put {text|an image} on the iPhone's clipboard",
    "toolset": "device",
    "editions": [
     "standalone"
@@ -1328,6 +1395,7 @@
   },
   {
    "name": "apps_list",
+   "caption": "List the apps",
    "toolset": "apps",
    "editions": [
     "standalone"
@@ -1353,6 +1421,7 @@
   },
   {
    "name": "apps_launch",
+   "caption": "Open {app}",
    "toolset": "apps",
    "editions": [
     "standalone"
@@ -1398,6 +1467,7 @@
   },
   {
    "name": "apps_terminate",
+   "caption": "Close {app}",
    "toolset": "apps",
    "editions": [
     "standalone"
@@ -1426,6 +1496,7 @@
   },
   {
    "name": "wait",
+   "caption": "Wait {ms|1000} ms",
    "toolset": "core",
    "description": "Wait ms milliseconds (up to 10000), for example for an app to open before the next screenshot.",
    "inputSchema": {

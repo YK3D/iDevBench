@@ -186,7 +186,7 @@ Add an MCP server with the address `http://127.0.0.1:8766/mcp` (the browser edit
 
 </details>
 
-The agent reads a built-in guide on how to use the phone safely. It only enters your passcode if you ask it to and give it the passcode. Screenshots go to the AI service the agent runs on. Details: [docs/API.md](docs/API.md#ai-agents-mcp).
+The agent reads a built-in guide on how to use the phone safely. It only enters your passcode if you ask it to and give it the passcode. In the standalone app, a bar at the top of the side menu shows what the agent is doing, with a **Pause** button; **Agent activity** under Mirroring lists each step. While you use the mirrored screen yourself, the agent waits. Screenshots go to the AI service the agent runs on. Details: [docs/API.md](docs/API.md#ai-agents-mcp).
 
 ## Features
 

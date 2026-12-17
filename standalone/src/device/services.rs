@@ -32,7 +32,7 @@ use idevice::{
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -92,6 +92,8 @@ pub enum Job {
     ClipboardSet(Clip, Reply<()>),
     /// The screen's elements. `fresh`: a new reading (else one at most `max_age` old will do).
     Ui { fresh: bool, full: bool, offscreen: bool, reply: Reply<Screen> },
+    /// A fresh full reading of the screen as the phone sent it: (first pass, second pass).
+    UiRaw(Reply<(Option<Arc<Vec<u8>>>, Option<Arc<Vec<u8>>>)>),
 }
 
 impl Job {
@@ -105,6 +107,7 @@ impl Job {
             Job::ClipboardGet(r) => drop(r.send(Err(e))),
             Job::ClipboardSet(_, r) => drop(r.send(Err(e))),
             Job::Ui { reply, .. } => drop(reply.send(Err(e))),
+            Job::UiRaw(r) => drop(r.send(Err(e))),
         }
     }
 }
@@ -150,6 +153,11 @@ impl Services {
 
     pub async fn ui(&self, udid: Option<String>, fresh: bool, full: bool, offscreen: bool) -> Result<Screen, String> {
         self.call(udid, |reply| Job::Ui { fresh, full, offscreen, reply }).await
+    }
+
+    /// Reads the screen afresh and answers the phone's own data for it (both passes).
+    pub async fn ui_raw(&self, udid: Option<String>) -> Result<(Option<Arc<Vec<u8>>>, Option<Arc<Vec<u8>>>), String> {
+        self.call(udid, Job::UiRaw).await
     }
 
     pub async fn apps(&self, udid: Option<String>, all: bool) -> Result<Vec<App>, String> {
@@ -283,6 +291,10 @@ impl Conn {
             Job::Ui { fresh, full, offscreen, reply } => {
                 let screen = self.read_ui(fresh, full, offscreen).await;
                 answer(reply, screen)
+            }
+            Job::UiRaw(reply) => {
+                let raw = self.read_ui(true, true, true).await.map(|_| self.ax.as_ref().map(AxSub::raw).unwrap_or_default());
+                answer(reply, raw)
             }
             Job::ClipboardSet(clip, r) => {
                 let set = match self.port(PASTEBOARD) {

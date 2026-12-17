@@ -51,6 +51,8 @@ pub struct AppState {
     pub services: Arc<Services>,
     /// The simulator's apps and clipboard.
     pub sim_phone: SimPhone,
+    /// What agents do: the activity log, Pause, the person going first.
+    pub agent: Arc<crate::agent::Agent>,
 }
 
 pub type App = Arc<AppState>;
@@ -59,6 +61,10 @@ impl AppState {
     pub fn new(store: Store, updater: Updater) -> App {
         let devices: Devices = Arc::new(AsyncMutex::new(DeviceManager::default()));
         let dir = store.dir();
+        let agent = Arc::new(crate::agent::Agent::default());
+        let screen = Arc::new(crate::screen::Screen::default());
+        let log = agent.clone();
+        screen.on_note(move |t| log.note(t));
         Arc::new(Self {
             offline: Offline::new(&dir),
             feature_tests: FeatureTests::new(&dir, crate::updater::REPO, Box::new(crate::feature_tests::launch_process)),
@@ -69,9 +75,10 @@ impl AppState {
             updater: Arc::new(updater),
             restart: tokio::sync::Notify::new(),
             restart_requested: std::sync::atomic::AtomicBool::new(false),
-            screen: Arc::default(),
+            screen,
             services: Arc::default(),
             sim_phone: SimPhone::default(),
+            agent,
         })
     }
 
@@ -194,10 +201,16 @@ pub fn router(app: App) -> Router {
         .route("/api/apps/terminate", post(apps_terminate))
         .route("/api/clipboard", get(clipboard_get).post(clipboard_set))
         .route("/api/pick-folder", post(pick_folder))
+        .route("/api/agent", get(agent_log))
+        .route("/api/agent/pause", post(agent_pause))
+        .route("/api/agent/clear", post(agent_clear))
+        .route("/api/agent/ws", get(agent_ws))
+        .route("/api/ui/capture", post(ui_capture))
         .route("/api/mcp/setup", get(mcp_setup))
         .route("/api/mcp/claude-desktop", post(mcp_claude_desktop))
         .route("/mcp", post(mcp).get(|| async { (StatusCode::METHOD_NOT_ALLOWED, "Send MCP messages with POST.") }))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), agent_gate))
         .layer(axum::middleware::from_fn(local_only))
         .with_state(app)
 }
@@ -219,6 +232,126 @@ async fn local_only(req: axum::extract::Request, next: axum::middleware::Next) -
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     next.run(req).await
+}
+
+/// Requests from agents and other programs (not the app's own window): refused while the person
+/// has paused agents, touches held back while the person uses the screen, and the ones that don't
+/// come through MCP (which logs each tool call itself) logged. See `agent.rs`.
+async fn agent_gate(State(app): State<App>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use crate::agent::{Gate, CLIENT_HEADER, VIA_HEADER};
+    let header_is = |h: &axum::http::HeaderMap, name: &str, value: &str| h.get(name).is_some_and(|v| v == value);
+    let (from_app, via_mcp) = (header_is(req.headers(), CLIENT_HEADER, "app"), header_is(req.headers(), VIA_HEADER, "mcp"));
+    if from_app {
+        return next.run(req).await;
+    }
+    let (method, path) = (req.method().as_str().to_string(), req.uri().path().to_string());
+    let gate = crate::agent::gate(mcp_spec(), &method, &path);
+    if gate == Gate::Free {
+        return next.run(req).await;
+    }
+    let started = std::time::Instant::now();
+    let refused = if app.agent.paused() {
+        Some(("paused", crate::agent::PAUSED))
+    } else if gate == Gate::Touch && app.agent.user_active() {
+        Some(("user_active", crate::agent::USER_ACTIVE))
+    } else {
+        None
+    };
+    if via_mcp {
+        return match refused {
+            Some((code, msg)) => not_sent(code, msg, vec![]).into_response(),
+            None => next.run(req).await,
+        };
+    }
+    // Another program: what it asked (small JSON bodies, or the query) and what came of it.
+    const LOGGED: usize = 64 << 10;
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 << 20).await else {
+        return bad("The request is too large.").into_response();
+    };
+    let args = if bytes.len() <= LOGGED && !bytes.is_empty() {
+        serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null)
+    } else {
+        parts.uri.query().map(|q| Value::Object(url::form_urlencoded::parse(q.as_bytes()).map(|(k, v)| (k.into_owned(), Value::String(v.into_owned()))).collect())).unwrap_or(Value::Null)
+    };
+    let (status, res, answer) = match refused {
+        Some((code, msg)) => {
+            let body = json!({"detail": msg, "outcome": "not_sent", "code": code});
+            (409, ApiError::with_body(409, body.clone()).into_response(), body)
+        }
+        None => {
+            let res = next.run(axum::extract::Request::from_parts(parts, Body::from(bytes))).await;
+            let json_answer = res.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+            let status = res.status().as_u16();
+            if json_answer {
+                let (rp, rb) = res.into_parts();
+                let rbytes = axum::body::to_bytes(rb, 64 << 20).await.unwrap_or_default();
+                let answer = if rbytes.len() <= LOGGED { serde_json::from_slice(&rbytes).unwrap_or(Value::Null) } else { Value::Null };
+                (status, Response::from_parts(rp, Body::from(rbytes)), answer)
+            } else {
+                (status, res, Value::Null)
+            }
+        }
+    };
+    app.agent.record(crate::agent::api_entry(mcp_spec(), &method, &path, &args, status, &answer, started.elapsed()));
+    res
+}
+
+// ---------------------------------------------------------------- agent activity
+#[derive(Deserialize, Default)]
+struct AgentQ {
+    limit: Option<usize>,
+}
+
+/// The activity log (oldest first) and whether agents are paused.
+async fn agent_log(State(app): State<App>, Query(q): Query<AgentQ>) -> R {
+    let limit = q.limit.unwrap_or(30).clamp(1, crate::agent::KEEP);
+    Ok(Json(json!({"paused": app.agent.paused(), "entries": app.agent.entries(limit)})))
+}
+
+#[derive(Deserialize)]
+struct PauseIn {
+    paused: bool,
+}
+
+/// Pauses agents (they can't read or touch the iPhone) or lets them go on.
+async fn agent_pause(State(app): State<App>, Json(b): Json<PauseIn>) -> R {
+    app.agent.set_paused(b.paused);
+    Ok(Json(app.agent.state()))
+}
+
+async fn agent_clear(State(app): State<App>) -> R {
+    app.agent.clear();
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The activity log live: `hello` (state and newest entries), then `entry`, `state` and `cleared`.
+async fn agent_ws(State(app): State<App>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    use axum::extract::ws::Message;
+    ws.on_upgrade(move |mut socket| async move {
+        let (mut rx, hello) = app.agent.subscribe();
+        if socket.send(Message::Text(hello.to_string().into())).await.is_err() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                m = rx.recv() => match m {
+                    Ok(text) => if socket.send(Message::Text(text.as_str().into())).await.is_err() { break },
+                    // Fell behind: start over from the current state.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let (again, hello) = app.agent.subscribe();
+                        rx = again;
+                        if socket.send(Message::Text(hello.to_string().into())).await.is_err() { break }
+                    }
+                    Err(_) => break,
+                },
+                m = socket.recv() => match m {
+                    Some(Ok(_)) => {}
+                    _ => break,
+                },
+            }
+        }
+    })
 }
 
 // ---------------------------------------------------------------- screen mirroring
@@ -363,8 +496,10 @@ fn ui_target<'a>(screen: &'a crate::ax::tree::Screen, sel: &crate::ax::selector:
 
 /// Sends one input to the phone; an error after it may have gone out is `unknown`.
 async fn ui_send(app: &App, input: crate::screen::Input) -> Result<Option<String>, ApiError> {
-    if app.screen.status().state != "on" {
-        return Err(not_sent("no_control", "Touches and keys need screen mirroring on (iOS 27 or newer): use screen_start first.", vec![]));
+    match app.screen.status().state {
+        "on" => {}
+        "reconnecting" => return Err(not_sent("reconnecting", crate::screen::RECONNECTING, vec![])),
+        _ => return Err(not_sent("no_control", "Touches and keys need screen mirroring on (iOS 27 or newer): use screen_start first.", vec![])),
     }
     app.screen.input(input).await.map_err(|e| {
         ApiError::with_body(
@@ -541,6 +676,12 @@ async fn ui_scroll(State(app): State<App>, Json(b): Json<Value>) -> R {
         if scrolls >= max {
             break;
         }
+        if app.agent.paused() {
+            if scrolls == 0 {
+                return Err(not_sent("paused", crate::agent::PAUSED, vec![]));
+            }
+            return Ok(Json(json!({"outcome": "done", "found": false, "scrolls": scrolls, "stopped": "paused", "note": format!("Paused by the person after {scrolls} scrolls.")})));
+        }
         // The area to swipe in: the container, or the app's whole screen.
         let area = match &within {
             Some(w) => crate::ui::resolve(&screen, w, rotation).map_err(|n| not_sent(n.code, n.message, n.candidates))?,
@@ -593,6 +734,9 @@ async fn ui_wait_for(State(app): State<App>, Json(b): Json<Value>) -> R {
                 out["element"] = crate::ui::element_json(&screen, el, rotation);
             }
             return Ok(Json(out));
+        }
+        if app.agent.paused() {
+            return Ok(Json(json!({"met": false, "waited_ms": started.elapsed().as_millis() as u64, "stopped": "paused", "note": "Paused by the person."})));
         }
         if started.elapsed() >= limit {
             let what = if opts.gone { "is still there" } else { "did not appear" };
@@ -760,14 +904,21 @@ struct SaveQ {
 
 /// File names the Mirror tab saves: letters, digits, `-`, `_`, `.`; a picture or video.
 fn capture_name_ok(name: &str) -> bool {
-    let ext_ok = [".png", ".mp4", ".webm"].iter().any(|e| name.ends_with(e));
+    let ext_ok = [".png", ".mp4", ".webm", ".json", ".bin"].iter().any(|e| name.ends_with(e));
     ext_ok && name.len() <= 120 && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
 /// Saves a screenshot or recording from the Mirror tab to the folder chosen in Settings
 /// (the Downloads folder by default) and returns where it went.
 async fn screen_save(State(app): State<App>, Query(q): Query<SaveQ>, body: axum::body::Bytes) -> R {
-    if !capture_name_ok(&q.name) {
+    let path = save_capture(&app, &q.name, &body).await?;
+    Ok(Json(json!({"path": path})))
+}
+
+/// Writes a capture into the folder chosen in Settings (Downloads by default), numbering the name
+/// if it is taken, and answers where it went.
+async fn save_capture(app: &App, name: &str, body: &[u8]) -> Result<String, ApiError> {
+    if !capture_name_ok(name) {
         return Err(bad("Unexpected file name."));
     }
     let chosen = app.store.load()["settings"]["capture_folder"].as_str().map(str::trim).unwrap_or("").to_string();
@@ -777,16 +928,37 @@ async fn screen_save(State(app): State<App>, Query(q): Query<SaveQ>, body: axum:
         std::path::PathBuf::from(chosen)
     };
     tokio::fs::create_dir_all(&dir).await.map_err(|e| bad(format!("Can't use the folder {}: {e}", dir.display())))?;
-    let (stem, ext) = q.name.rsplit_once('.').unwrap_or((&q.name, ""));
-    let mut path = dir.join(&q.name);
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut path = dir.join(name);
     for n in 1.. {
         if !path.exists() {
             break;
         }
         path = dir.join(format!("{stem}-{n}.{ext}"));
     }
-    tokio::fs::write(&path, &body).await.map_err(|e| bad(format!("Can't save to {}: {e}", dir.display())))?;
-    Ok(Json(json!({"path": path.display().to_string()})))
+    tokio::fs::write(&path, body).await.map_err(|e| bad(format!("Can't save to {}: {e}", dir.display())))?;
+    Ok(path.display().to_string())
+}
+
+/// Saves the phone's own data for the screen as it is now (both reading passes), for bug reports
+/// and test recordings. It holds the text on the screen.
+async fn ui_capture(State(app): State<App>) -> R {
+    let (simulated, udid) = phone(&app).await;
+    if simulated {
+        return Err(dev("The simulator has no screen data to save."));
+    }
+    let (first, second) = app.services.ui_raw(udid).await.map_err(dev)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let mut paths = Vec::new();
+    for (pass, data) in [("initial", first), ("additional", second)] {
+        if let Some(d) = data {
+            paths.push(save_capture(&app, &format!("ax-{stamp}-{pass}.bin"), &d).await?);
+        }
+    }
+    if paths.is_empty() {
+        return Err(dev("The iPhone sent no screen data. Unlock it and try again."));
+    }
+    Ok(Json(json!({"paths": paths})))
 }
 
 /// The phone's CPU, memory, GPU and battery figures while mirroring (the first call starts measuring).
@@ -986,7 +1158,14 @@ async fn mcp(State(app): State<App>, Query(q): Query<McpQ>, body: axum::body::By
                 return reply(id, json!({"content": [{"type": "text", "text": "This tool isn't available in this edition of iDevBench."}], "isError": true}));
             }
             let args = msg["params"]["arguments"].as_object().cloned().unwrap_or_default();
-            match mcp_run(&app, tool, args).await {
+            let started = std::time::Instant::now();
+            let result = mcp_run(&app, tool, args.clone()).await;
+            let answer = match &result {
+                Ok(content) => content.first().and_then(|c| c["text"].as_str()).and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null),
+                Err(e) => crate::agent::error_answer(e),
+            };
+            app.agent.record(crate::agent::tool_entry(tool, &args, result.is_ok(), &answer, started.elapsed()));
+            match result {
                 Ok(content) => {
                     // JSON results also go out as structured content (the text copy is for older clients).
                     let structured = content.first().filter(|c| c["type"] == "text").and_then(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok()).filter(Value::is_object);
@@ -1046,6 +1225,7 @@ async fn mcp_run(app: &App, tool: &Value, mut args: serde_json::Map<String, Valu
             .uri(&path)
             .header(header::HOST, "127.0.0.1")
             .header(header::CONTENT_TYPE, "application/json")
+            .header(crate::agent::VIA_HEADER, "mcp")
             .body(if method == "GET" { Body::empty() } else { Body::from(Value::Object(body).to_string()) })
             .map_err(|e| e.to_string())?;
         let res = router(app.clone()).oneshot(req).await.map_err(|e| e.to_string())?;
@@ -1075,10 +1255,19 @@ async fn mcp_run(app: &App, tool: &Value, mut args: serde_json::Map<String, Valu
     Ok(vec![text(&out)])
 }
 
+#[derive(Deserialize, Default)]
+struct ScreenWsQ {
+    /// `app` from the app's own window: its input is the person's.
+    client: Option<String>,
+}
+
 /// Live picture, sound and status for the Mirror tab or another program; input goes the other way.
-async fn screen_ws(State(app): State<App>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+/// Input from the app's window is the person's (agents wait while they use the screen); input
+/// from other programs is held back like an agent's (Pause, the person going first).
+async fn screen_ws(State(app): State<App>, Query(q): Query<ScreenWsQ>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
     use axum::extract::ws::Message;
-    use crate::screen::Out;
+    use crate::screen::{Input, Out, Phase};
+    let from_app = q.client.as_deref() == Some("app");
     ws.on_upgrade(move |mut socket| async move {
         let (mut rx, config, status) = app.screen.subscribe();
         let status = json!({"type": "status", "status": status}).to_string();
@@ -1146,8 +1335,32 @@ async fn screen_ws(State(app): State<App>, ws: axum::extract::ws::WebSocketUpgra
                 }
                 msg = socket.recv() => match msg {
                     Some(Ok(Message::Text(t))) => {
+                        let refused = |i: &Input| {
+                            if from_app || matches!(i, Input::KeyFrame) {
+                                None
+                            } else if app.agent.paused() {
+                                Some(crate::agent::PAUSED)
+                            } else if app.agent.user_active() && !matches!(i, Input::Refresh) {
+                                Some(crate::agent::USER_ACTIVE)
+                            } else {
+                                None
+                            }
+                        };
                         match serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()).and_then(|v| crate::screen::parse_input(&v)) {
-                            Ok(i) => { let _ = input_tx.send(i); }
+                            Ok(i) if refused(&i).is_some() => {
+                                let detail = refused(&i).unwrap_or_default();
+                                if socket.send(Message::Text(json!({"type": "error", "detail": detail}).to_string().into())).await.is_err() { break; }
+                            }
+                            Ok(i) => {
+                                if from_app && !matches!(i, Input::KeyFrame | Input::Refresh) {
+                                    app.agent.user_input(match &i {
+                                        Input::Touch { phase: Phase::Down, .. } => Some(true),
+                                        Input::Touch { phase: Phase::Up, .. } => Some(false),
+                                        _ => None,
+                                    });
+                                }
+                                let _ = input_tx.send(i);
+                            }
                             Err(e) => { let _ = socket.send(Message::Text(json!({"type": "error", "detail": e}).to_string().into())).await; }
                         }
                     }
@@ -1290,7 +1503,8 @@ async fn status(State(app): State<App>) -> R {
         "feature_test": FEATURE_TEST.get(),
         "driver": d.kind.key(),
         "drivers": [{"key": "pmd3", "label": "Direct", "live": true}, {"key": "mock", "label": "Simulator (no iPhone)", "live": true}],
-        "features": {"cli_driver": false, "tunnel_helper": false, "multi_device": true, "wifi": true, "phone_clipboard": true},
+        "features": {"cli_driver": false, "tunnel_helper": false, "multi_device": true, "wifi": true, "phone_clipboard": true, "agent_activity": true},
+        "agent": app.agent.state(),
         "device": d.info(),
         "live": true,
         "player": app.player.status(),
@@ -2325,6 +2539,94 @@ mod tests {
         let q = McpQ { toolsets: toolsets.map(String::from) };
         let r = mcp(State(a.clone()), Query(q), axum::body::Bytes::from(body)).await;
         serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 24).await.unwrap()).unwrap()
+    }
+
+    /// A request as another program (or, with `from_app`, the app's window) sends it.
+    async fn http(a: &App, method: &str, path: &str, body: Option<Value>, from_app: bool) -> (u16, Value) {
+        let mut req = axum::http::Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1").header(header::CONTENT_TYPE, "application/json");
+        if from_app {
+            req = req.header(crate::agent::CLIENT_HEADER, "app");
+        }
+        let body = body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty);
+        let res = tower::ServiceExt::oneshot(router(a.clone()), req.body(body).unwrap()).await.unwrap();
+        let status = res.status().as_u16();
+        (status, serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 24).await.unwrap()).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn agents_are_logged_can_be_paused_and_wait_for_the_person() {
+        let a = app();
+        let call = |name: &'static str, args: Value| {
+            let a = a.clone();
+            async move { mcp_rpc(&a, None, "tools/call", json!({"name": name, "arguments": args})).await["result"].clone() }
+        };
+        let ok = |r: &Value| assert!(r["isError"].is_null(), "{r}");
+        let last = |a: &App| a.agent.entries(1).pop().unwrap();
+        ok(&call("device_connect", json!({"driver": "mock"})).await);
+        let before = a.agent.entries(500).len();
+        ok(&call("ui_tap", json!({"selector": "Settings"})).await);
+        assert_eq!(a.agent.entries(500).len(), before + 1, "one entry per tool call, not one per request it makes");
+        let e = last(&a);
+        assert_eq!((e.source, e.tool.as_deref(), e.caption.as_str(), e.outcome), ("agent", Some("ui_tap"), "Tap “Settings”", "done"));
+        assert_eq!((e.points.len(), e.changed.clone().unwrap()["app"].as_bool()), (1, Some(true)));
+        call("ui_tap", json!({"selector": "Bluetooth"})).await;
+        assert_eq!((last(&a).outcome, last(&a).code.as_deref()), ("not_sent", Some("not_found")));
+
+        // Another program, straight to the API: logged as such. The app's own window: neither.
+        let (status, v) = http(&a, "POST", "/api/ui/tap", Some(json!({"selector": "General"})), false).await;
+        assert_eq!((status, v["outcome"].as_str()), (200, Some("done")), "{v}");
+        let e = last(&a);
+        assert_eq!((e.source, e.caption.as_str(), e.outcome), ("api", "Tap “General”", "done"));
+        let n = a.agent.entries(500).len();
+        assert_eq!(http(&a, "GET", "/api/ui/tree", None, true).await.0, 200);
+        assert_eq!(a.agent.entries(500).len(), n);
+
+        // Paused: agents can neither read nor touch; status, the log and the guide still answer.
+        assert_eq!(http(&a, "POST", "/api/agent/pause", Some(json!({"paused": true})), true).await.1["paused"], true);
+        let refused = call("ui_tap", json!({"selector": "Settings"})).await;
+        let text = refused["content"][0]["text"].as_str().unwrap();
+        assert!(refused["isError"].as_bool().unwrap() && text.contains("\"code\":\"paused\"") && text.contains("not_sent"), "{text}");
+        assert_eq!((last(&a).outcome, last(&a).code.as_deref()), ("not_sent", Some("paused")));
+        let st = call("device_status", json!({})).await;
+        assert_eq!(st["structuredContent"]["agent"]["paused"], true, "{st}");
+        let log = call("agent_activity", json!({"limit": 3})).await;
+        assert_eq!(log["structuredContent"]["entries"].as_array().unwrap().len(), 3, "{log}");
+        let (status, v) = http(&a, "GET", "/api/ui/tree", None, false).await;
+        assert_eq!((status, v["code"].as_str()), (409, Some("paused")));
+        assert_eq!(http(&a, "GET", "/api/ui/tree", None, true).await.0, 200, "the person's own window isn't paused");
+        let stopped = ui_scroll(State(a.clone()), Json(json!({"direction": "down", "until": "Bluetooth"}))).await.unwrap_err();
+        assert_eq!(stopped.2.unwrap()["code"], "paused", "a scroll stops before its next swipe");
+        let waited = ui_wait_for(State(a.clone()), Json(json!({"selector": "Bluetooth"}))).await.unwrap();
+        assert_eq!(waited.0["stopped"], "paused");
+        http(&a, "POST", "/api/agent/pause", Some(json!({"paused": false})), true).await;
+        assert!(last(&a).caption.starts_with("Resumed"));
+
+        // The person is using the screen: touches wait, reads don't.
+        a.agent.user_input(Some(true));
+        let held = call("ui_tap", json!({"selector": "Settings"})).await;
+        assert!(held["content"][0]["text"].as_str().unwrap().contains("user_active"), "{held}");
+        ok(&call("ui_tree", json!({})).await);
+        a.agent.forget_user();
+        ok(&call("ui_tap", json!({"selector": "Settings"})).await);
+
+        assert!(capture_name_ok("agent-activity-20261217-1200.json") && capture_name_ok("ax-20261217-120000-initial.bin"));
+        let (status, v) = http(&a, "POST", "/api/ui/capture", None, true).await;
+        assert_eq!(status, 409);
+        assert!(v["detail"].as_str().unwrap().contains("simulator"), "{v}");
+        http(&a, "POST", "/api/agent/clear", None, true).await;
+        assert!(a.agent.entries(10).is_empty());
+    }
+
+    #[tokio::test]
+    async fn reconnecting_mirroring_refuses_touches_without_sending_them() {
+        let a = app();
+        a.screen.start(true, None, false).await.unwrap();
+        a.screen.test_state("reconnecting");
+        let e = ui_send(&a, crate::screen::Input::Tap { x: 1, y: 1 }).await.unwrap_err();
+        assert_eq!((e.0, e.2.unwrap()["code"].as_str().map(String::from)), (409, Some("reconnecting".to_string())));
+        let r = mcp_rpc(&a, None, "tools/call", json!({"name": "screen_tap", "arguments": {"x": 0.5, "y": 0.5}})).await["result"].clone();
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("reconnecting"), "{r}");
+        assert!(a.screen.sim_inputs().is_empty());
     }
 
     #[tokio::test]

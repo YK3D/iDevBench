@@ -171,7 +171,8 @@ pub fn char_usage(c: char) -> Option<(u64, bool)> {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Status {
-    /// off, starting, on or error
+    /// off, starting, on, reconnecting (the iPhone went away after mirroring ran: a pulled cable,
+    /// lost Wi-Fi; input is refused until it is back) or error
     pub state: &'static str,
     pub error: Option<String>,
     pub simulated: bool,
@@ -198,6 +199,17 @@ impl Default for Status {
 pub enum Out {
     Bin(Arc<Vec<u8>>),
     Text(Arc<String>),
+}
+
+/// How long a session that ran keeps trying to get the iPhone back.
+pub const RECONNECT_FOR: Duration = Duration::from_secs(120);
+/// The answer to inputs while reconnecting: they are refused, never kept for later.
+pub const RECONNECTING: &str = "The iPhone's screen is reconnecting, so nothing was sent. Try again in a moment.";
+
+/// After the iPhone went away (`lost_for` ago): how long to wait before try number `attempt`
+/// (from 1), or None to give up. 2, 4, 8, then every 15 s, for [`RECONNECT_FOR`].
+pub fn retry_after(attempt: u32, lost_for: Duration) -> Option<Duration> {
+    (lost_for < RECONNECT_FOR).then(|| Duration::from_secs(2u64.saturating_pow(attempt.clamp(1, 4)).min(15)))
 }
 
 /// What an input did: `Ok(Some(note))` when it worked with something worth telling (typing
@@ -238,17 +250,30 @@ struct Inner {
 pub struct Screen {
     inner: Mutex<Inner>,
     out: broadcast::Sender<Out>,
+    /// Where notes about the session go (the agent activity log): lost, reconnected.
+    notes: Mutex<Option<Box<dyn Fn(String) + Send + Sync>>>,
 }
 
 impl Default for Screen {
     fn default() -> Self {
-        Self { inner: Mutex::default(), out: broadcast::channel(512).0 }
+        Self { inner: Mutex::default(), out: broadcast::channel(512).0, notes: Mutex::default() }
     }
 }
 
 impl Screen {
     pub fn status(&self) -> Status {
         self.inner.lock().unwrap().status.clone()
+    }
+
+    /// Sends notes about the session (the iPhone lost, reconnected) to `f`.
+    pub fn on_note(&self, f: impl Fn(String) + Send + Sync + 'static) {
+        *self.notes.lock().unwrap() = Some(Box::new(f));
+    }
+
+    fn note(&self, text: String) {
+        if let Some(f) = &*self.notes.lock().unwrap() {
+            f(text);
+        }
     }
 
     pub fn subscribe(&self) -> (broadcast::Receiver<Out>, Option<Arc<Vec<u8>>>, Status) {
@@ -352,6 +377,9 @@ impl Screen {
     }
 
     pub async fn input(&self, input: Input) -> Done {
+        if self.status().state == "reconnecting" {
+            return Err(RECONNECTING.into());
+        }
         let (tx, rx) = oneshot::channel();
         self.command()?.send(Cmd::Input(input, tx)).map_err(|_| "Screen mirroring stopped.".to_string())?;
         tokio::time::timeout(Duration::from_secs(30), rx)
@@ -361,6 +389,9 @@ impl Screen {
     }
 
     pub async fn screenshot(&self) -> Result<Vec<u8>, String> {
+        if self.status().state == "reconnecting" {
+            return Err(RECONNECTING.into());
+        }
         let (tx, rx) = oneshot::channel();
         self.command()?.send(Cmd::Screenshot(tx)).map_err(|_| "Screen mirroring stopped.".to_string())?;
         tokio::time::timeout(Duration::from_secs(30), rx)
@@ -404,6 +435,13 @@ impl Screen {
     #[cfg(test)]
     pub fn sim_inputs(&self) -> Vec<Input> {
         self.inner.lock().unwrap().sim_inputs.clone()
+    }
+
+    /// Tests: put the running session in another state (a real phone going away can't be simulated).
+    #[cfg(test)]
+    pub fn test_state(&self, state: &'static str) {
+        let session = self.inner.lock().unwrap().session;
+        self.set(session, |s| s.state = state);
     }
 }
 
@@ -571,6 +609,30 @@ mod tests {
         m.stop();
         assert_eq!(m.status().state, "off");
         assert!(m.input(Input::KeyFrame).await.is_err());
+    }
+
+    #[test]
+    fn reconnecting_waits_longer_each_time_then_gives_up() {
+        let s = Duration::from_secs;
+        let waits: Vec<_> = (1..=6).map(|n| retry_after(n, s(10)).unwrap().as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 15, 15, 15]);
+        assert_eq!(retry_after(0, s(0)), Some(s(2)));
+        assert_eq!(retry_after(20, s(119)), Some(s(15)));
+        assert_eq!(retry_after(3, RECONNECT_FOR), None);
+    }
+
+    #[tokio::test]
+    async fn reconnecting_refuses_input_and_notes_reach_the_log() {
+        let m = Arc::new(Screen::default());
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let n = notes.clone();
+        m.on_note(move |t| n.lock().unwrap().push(t));
+        m.start(true, None, true).await.unwrap();
+        m.test_state("reconnecting");
+        assert_eq!(m.input(Input::Tap { x: 1, y: 2 }).await.unwrap_err(), RECONNECTING);
+        assert!(m.sim_inputs().is_empty(), "nothing is kept for later");
+        m.note("Mirroring reconnected after 3 s.".into());
+        assert_eq!(notes.lock().unwrap().as_slice(), ["Mirroring reconnected after 3 s."]);
     }
 
     #[cfg(not(all(windows, target_env = "gnu")))]

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-_Last updated: 25 November 2026_
+_Last updated: 17 December 2026_
 
 This policy covers both editions of iDevBench, formerly called Location Spoofer: the standalone app (`iDevBench.exe`, formerly `LocationSpooferStandalone.exe`) and the browser version (`iDevBenchBrowser.exe`, formerly `LocationSpooferBrowser.exe`, or run from source). Together they are called "the app".
 
@@ -11,7 +11,7 @@ This policy covers both editions of iDevBench, formerly called Location Spoofer:
 * To show maps, find places and calculate routes, the app talks **directly from your computer to third-party online services** listed below. Those services receive the information needed to answer each request (for example map coordinates or a search term) and your IP address, under their own privacy policies.
 * The app talks to your iPhone **only over the USB cable or your local network**; nothing about the phone is sent to the internet by the app.
 * **Screen mirroring** (the picture, the sound and your clicks and key presses) travels only between the phone and your computer. The app does not upload it, analyse it or keep a copy. Only screenshots and recordings that you save are written to disk, in your Downloads folder or the folder you choose in *Settings › Mirroring*.
-* The **local API for other programs** works only while the app is open, only for programs on your computer (not websites or other computers). Programs that use it can receive the phone's screen and control the phone; what they do with it is covered by their own privacy policies. This includes the **AI agent connector** that comes with the app: if you connect an AI assistant (for example Claude Code or Cursor) to it, the screenshots it takes, what is visible on them, the text of the screen it reads (labels, field contents) and what you tell it (including a passcode, if you give it one to unlock the phone) are sent to that AI service, under its own privacy policy. *Add to Claude Desktop* only adds iDevBench to Claude Desktop's settings file on this computer.
+* The **local API for other programs** works only while the app is open, only for programs on your computer (not websites or other computers). Programs that use it can receive the phone's screen and control the phone; what they do with it is covered by their own privacy policies. This includes the **AI agent connector** that comes with the app: if you connect an AI assistant (for example Claude Code or Cursor) to it, the screenshots it takes, what is visible on them, the text of the screen it reads (labels, field contents) and what you tell it (including a passcode, if you give it one to unlock the phone) are sent to that AI service, under its own privacy policy. *Add to Claude Desktop* only adds iDevBench to Claude Desktop's settings file on this computer. The **agent activity list** in the standalone app (what agents and other programs did with the phone) stays in the app's memory on this computer and is gone when the app closes; it leaves out what was typed and what was put on the clipboard. It is saved to a file only when you press *Export*. *Save screen data* saves what the iPhone reports about its screen, including the text on it, to a file on this computer, only when you press it.
 
 ## What is stored on your computer
 
