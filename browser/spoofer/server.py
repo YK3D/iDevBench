@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from . import __version__, geo, gmaps_links, google_api, routing
 from .feature_tests import FeatureTestError, FeatureTests
 from .offline import Bounds, Offline
-from .device.base import DeviceDriver, DeviceError
+from .device.base import RECONNECTING, DeviceDriver, DeviceError
 from .device.cli import CliDriver
 from .device.mock import MockDriver
 from .device.pmd3 import Pmd3Driver
@@ -149,6 +149,8 @@ def S() -> AppState:
 
 @app.exception_handler(DeviceError)
 async def _device_error(_: Request, exc: DeviceError):
+    if str(exc) == RECONNECTING:  # agents read the code and wait
+        return JSONResponse({"detail": str(exc), "outcome": "not_sent", "code": "reconnecting"}, status_code=409)
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
@@ -321,7 +323,7 @@ async def status():
         "agent": {"paused": False},
         "driver": s.driver_key,
         "drivers": [{"key": k, "label": v.label, "live": v.live} for k, v in s.drivers.items()],
-        "device": d.info.to_dict() if d.info else None,
+        "device": {**d.info.to_dict(), "state": "reconnecting" if d.reconnecting else "ok"} if d.info else None,
         "live": d.live,
         "player": s.player.status(),
         "update": s.updater.status(),

@@ -950,9 +950,9 @@ function renderMirrors(st) {
   if (box.dataset.list !== listKey) {
     box.dataset.list = listKey;
     $("mirror-list").replaceChildren(...mirrors.map((m) => {
-      const lost = m.state === "lost";
-      const line = el("div", { class: `status ${lost ? "err" : "ok"}`, title: m.error || m.transport || "" },
-        el("span", { textContent: `${m.name}${m.ios_version ? ` · iOS ${m.ios_version}` : ""}${m.connection && m.connection !== "Simulated" ? ` · ${m.connection}` : ""}${lost ? ` · ${m.error}` : ""}` }));
+      const lost = m.state === "lost", back = m.state === "reconnecting";
+      const line = el("div", { class: `status ${lost ? "err" : back ? "warn" : "ok"}`, title: m.error || (back ? "Plug it back in and unlock it. It catches up once it's back." : m.transport) || "" },
+        el("span", { textContent: `${m.name}${m.ios_version ? ` · iOS ${m.ios_version}` : ""}${m.connection && m.connection !== "Simulated" ? ` · ${m.connection}` : ""}${lost ? ` · ${m.error}` : back ? " · reconnecting…" : ""}` }));
       const rm = el("button", { type: "button", textContent: "Remove", title: "Stop following and send this iPhone back to its real location" });
       rm.onclick = busy(rm, "Removing…", () => removeMirror(m));
       return el("li", {}, line, rm);
@@ -994,11 +994,14 @@ function renderDevice(st) {
   renderMirrors(st);
   if (d) {
     const extra = (st.mirrors || []).length;
-    box.className = "status ok";
-    box.textContent = `${d.name}${d.ios_version ? ` · iOS ${d.ios_version}` : ""}${d.connection && d.connection !== "Simulated" ? ` · ${d.connection}` : ""} · ${d.transport}`;
+    const back = d.state === "reconnecting"; // it dropped out and the app is reaching it again
+    box.className = back ? "status warn" : "status ok";
+    box.textContent = back
+      ? `Reconnecting to ${d.name}… Plug it back in and unlock it. Location carries on from where it stopped.`
+      : `${d.name}${d.ios_version ? ` · iOS ${d.ios_version}` : ""}${d.connection && d.connection !== "Simulated" ? ` · ${d.connection}` : ""} · ${d.transport}`;
     $("driver").value = st.driver;
-    chip.className = "chip ok"; chip.textContent = extra ? `${d.name} + ${extra}` : d.name;
-    $("dev-summary").textContent = `Connected · ${d.name}${extra ? ` + ${extra} more` : ""}`;
+    chip.className = back ? "chip warn" : "chip ok"; chip.textContent = extra ? `${d.name} + ${extra}` : d.name;
+    $("dev-summary").textContent = `${back ? "Reconnecting" : "Connected"} · ${d.name}${extra ? ` + ${extra} more` : ""}`;
   } else if (state.devicesError && $("driver").value !== "mock") {
     box.className = "status warn";
     // Rebuilt only when the message changes, so the link isn't replaced under the mouse every poll.
@@ -2527,9 +2530,10 @@ function renderPlayer(st) {
   $("player").classList.toggle("empty", !has && p.state !== "joystick");
   $("player-name").textContent = p.state === "joystick" ? "Joystick" : (p.name || "No route loaded");
   const badge = $("player-state");
-  const word = p.state === "held" ? "waiting" : p.state;
+  const word = p.reconnecting ? "reconnecting" : p.state === "held" ? "waiting" : p.state;
   badge.textContent = word.charAt(0).toUpperCase() + word.slice(1) + lapText(p);
-  badge.className = "badge " + p.state;
+  badge.className = "badge " + (p.reconnecting ? "paused" : p.state);
+  badge.title = p.reconnecting ? "The iPhone dropped out. Movement carries on from here once it's back." : "";
   const connected = !!st.device;
   const held = p.state === "held";
   playerBtns.play.disabled = !has || !connected || p.state === "playing";

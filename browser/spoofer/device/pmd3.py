@@ -12,13 +12,17 @@ for smooth routes, pause/resume and the joystick). Written against pymobiledevic
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from contextlib import AsyncExitStack
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from .base import DeviceDriver, DeviceError, DeviceInfo
+from .base import RECONNECTING, DeviceDriver, DeviceError, DeviceInfo
 
 log = logging.getLogger(__name__)
+
+COMMAND_LIMIT_S = 10.0  # one location command taking longer means the phone is gone
+KEEP_FRESH_S = 4.0  # an unchanged position is sent again this often (iOS 17+), as the standalone app does
 
 
 def _major(version: str) -> int:
@@ -68,6 +72,23 @@ class Pmd3Driver(DeviceDriver):
         self._stack: Optional[AsyncExitStack] = None
         self._sim: Any = None
         self._lock = asyncio.Lock()
+        # Reaching the phone again after it drops out (cable pulled, Wi-Fi gone, phone restarted):
+        self._target: Optional[tuple[str, str]] = None  # (udid, connection choice) to find it with
+        self._last: Optional[tuple[float, float]] = None  # where to put it back
+        self._lost_since: Optional[float] = None  # set while it is being reached again
+        self._away: Optional[tuple[float, int]] = None  # since when it has been away, and tries so far
+        self._why = ""  # the newest reason it couldn't be reached
+        self._touched = 0.0  # when the phone last took a command
+        self._reconnector: Optional[asyncio.Task] = None
+        self._keeper: Optional[asyncio.Task] = None
+        self.ended: Optional[str] = None  # why the connection ended for good
+        from ..screen import retry_after
+
+        self._retry: Callable[[int, float], Optional[float]] = retry_after  # tests use shorter waits
+
+    @property
+    def reconnecting(self) -> bool:
+        return self.info is not None and self._lost_since is not None
 
     async def list_devices(self) -> list[dict]:
         try:
@@ -108,6 +129,16 @@ class Pmd3Driver(DeviceDriver):
 
     async def connect(self, udid: Optional[str] = None, connection: str = "auto") -> DeviceInfo:
         await self.disconnect()
+        self.ended = None
+        self._stack, self._sim, info = await self._open(udid, connection)
+        self.info = info
+        self._target = (info.udid, connection)
+        if info.transport.startswith("DVT"):
+            self._keeper = asyncio.create_task(self._keep_fresh())
+        return info
+
+    async def _open(self, udid: Optional[str], connection: str) -> tuple[AsyncExitStack, Any, DeviceInfo]:
+        """Opens the location service: the connection's exit stack, the service and the phone's details."""
         try:
             from pymobiledevice3.lockdown import create_using_usbmux
         except ImportError as e:
@@ -142,15 +173,15 @@ class Pmd3Driver(DeviceDriver):
                 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
                 dvt = await stack.enter_async_context(DvtProvider(rsd))
-                self._sim = await stack.enter_async_context(LocationSimulation(dvt))
+                sim = await stack.enter_async_context(LocationSimulation(dvt))
                 info.transport = f"DVT over {how}"
             else:
                 notes.append(await self._try_mount(lockdown))
                 from pymobiledevice3.services.simulate_location import DtSimulateLocation
 
-                self._sim = DtSimulateLocation(lockdown)
+                sim = DtSimulateLocation(lockdown)
                 info.transport = "Lockdown simulatelocation"
-        except DeviceError:
+        except (DeviceError, asyncio.CancelledError):
             await stack.aclose()
             raise
         except Exception as e:
@@ -158,9 +189,7 @@ class Pmd3Driver(DeviceDriver):
             raise DeviceError(_friendly(e)) from e
 
         info.notes = [n for n in notes if n]
-        self._stack = stack
-        self.info = info
-        return info
+        return stack, sim, info
 
     async def _open_rsd(self, stack: AsyncExitStack, serial: str, udid: str, wifi: bool = False):
         from pymobiledevice3.exceptions import PyMobileDevice3Exception, UserspaceTunnelUnavailableError
@@ -224,9 +253,18 @@ class Pmd3Driver(DeviceDriver):
             return f"Could not auto-mount the Developer Disk Image ({_friendly(e)}). If setting a location fails, check Developer Mode and the internet connection."
 
     async def disconnect(self) -> None:
+        for task in (self._reconnector, self._keeper):
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+        self._reconnector = self._keeper = None
+        self._target = self._last = self._lost_since = self._away = None
+        self.info = None
+        self.ended = None
+        await self._close()
+
+    async def _close(self) -> None:
         stack, self._stack = self._stack, None
         self._sim = None
-        self.info = None
         if stack is not None:
             try:
                 await stack.aclose()
@@ -234,24 +272,105 @@ class Pmd3Driver(DeviceDriver):
                 log.debug("disconnect: %r", e)
 
     async def set_location(self, lat: float, lon: float) -> None:
-        if self._sim is None:
-            raise DeviceError("Not connected")
-        async with self._lock:
-            try:
-                await self._sim.set(lat, lon)
-            except Exception as e:
-                await self.disconnect()
-                raise DeviceError(f"Lost the connection to the iPhone: {_friendly(e)}") from e
+        await self._command((lat, lon))
 
     async def clear_location(self) -> None:
-        if self._sim is None:
+        await self._command(None)
+
+    async def _command(self, where: Optional[tuple[float, float]]) -> None:
+        """Sends a position (or clears it with None). A phone that stops answering is reached again
+        in the background: this command and the ones after it are refused with RECONNECTING until
+        it is back, and then it is put back at the last position."""
+        if self.ended:
+            why, self.ended = self.ended, None
+            raise DeviceError(why)
+        if self.info is None:
             raise DeviceError("Not connected")
         async with self._lock:
+            if self._lost_since is not None or self._sim is None:
+                raise DeviceError(RECONNECTING)
+            if where is None:
+                self._last = None  # never put back a position the person cleared
             try:
-                await self._sim.clear()
+                sent = self._sim.set(*where) if where is not None else self._sim.clear()
+                await asyncio.wait_for(sent, COMMAND_LIMIT_S)
+            except asyncio.TimeoutError as e:
+                self._lose("The iPhone stopped answering.")
+                raise DeviceError(RECONNECTING) from e
             except Exception as e:
-                await self.disconnect()
-                raise DeviceError(f"Lost the connection to the iPhone: {_friendly(e)}") from e
+                self._lose(_friendly(e))
+                raise DeviceError(RECONNECTING) from e
+            if where is not None:
+                self._last = where
+            self._away = None  # it worked: a new drop gets the full time again
+            self._touched = asyncio.get_running_loop().time()
+
+    def _lose(self, why: str) -> None:
+        log.warning("lost the iPhone: %s", why)
+        self._why = why
+        self._lost_since = asyncio.get_running_loop().time()
+        if self._reconnector is None or self._reconnector.done():
+            self._reconnector = asyncio.create_task(self._reconnect())
+
+    async def _reconnect(self) -> None:
+        """Reaches the phone again with the mirroring screen's waits (2, 4, 8, then every 15 s) for
+        two minutes, puts it back at the last position, or gives up and says why."""
+        from ..screen import RECONNECT_FOR
+
+        loop = asyncio.get_running_loop()
+        await self._close()  # one no-admin tunnel per process: the old one has to go first
+        while True:
+            since, tries = self._away or (loop.time(), 0)
+            self._away = (since, tries + 1)
+            wait = self._retry(tries + 1, loop.time() - since)
+            if wait is None:
+                self.ended = (f"Lost the iPhone and couldn't reconnect within {int(RECONNECT_FOR // 60)} minutes "
+                              f"({self._why}). Plug it in, unlock it and connect again.")
+                log.warning("gave up reconnecting: %s", self._why)
+                keeper, self._keeper = self._keeper, None
+                if keeper is not None:
+                    keeper.cancel()
+                self.info = None
+                self._target = self._last = self._lost_since = self._away = None
+                return
+            await asyncio.sleep(wait)
+            if self._target is None:
+                return
+            try:
+                stack, sim, info = await self._open(*self._target)
+            except DeviceError as e:
+                self._why = str(e)
+                continue
+            try:
+                if self._last is not None:  # the phone went to its real location when the connection closed
+                    await asyncio.wait_for(sim.set(*self._last), COMMAND_LIMIT_S)
+                    self._away = None
+            except asyncio.CancelledError:
+                await stack.aclose()
+                raise
+            except Exception as e:
+                self._why = "The iPhone stopped answering." if isinstance(e, asyncio.TimeoutError) else _friendly(e)
+                with contextlib.suppress(Exception):
+                    await stack.aclose()
+                continue
+            self._stack, self._sim = stack, sim
+            if self.info is not None:
+                self.info.connection = info.connection  # it may have come back another way
+            self._lost_since = None
+            self._touched = loop.time()
+            log.info("reconnected to the iPhone")
+            return
+
+    async def _keep_fresh(self) -> None:
+        """Sends an unchanged position again now and then, so the simulated fix stays fresh and a
+        dropped connection is noticed even while nothing moves."""
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(KEEP_FRESH_S)
+            if self._last is None or self._lost_since is not None or loop.time() - self._touched < KEEP_FRESH_S:
+                continue
+            with contextlib.suppress(DeviceError):
+                await self._command(self._last)
 
     async def reveal_developer_mode(self, udid: Optional[str] = None) -> str:
         try:

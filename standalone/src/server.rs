@@ -125,7 +125,11 @@ fn bad(e: impl Into<String>) -> ApiError {
     ApiError(400, e.into(), None)
 }
 fn dev(e: impl Into<String>) -> ApiError {
-    ApiError(409, e.into(), None)
+    let e = e.into();
+    if e == crate::device::RECONNECTING {
+        return not_sent("reconnecting", e, vec![]); // agents read the code and wait
+    }
+    ApiError(409, e, None)
 }
 fn upstream(e: impl Into<String>) -> ApiError {
     ApiError(502, e.into(), None)
@@ -1505,7 +1509,7 @@ async fn status(State(app): State<App>) -> R {
         "drivers": [{"key": "pmd3", "label": "Direct", "live": true}, {"key": "mock", "label": "Simulator (no iPhone)", "live": true}],
         "features": {"cli_driver": false, "tunnel_helper": false, "multi_device": true, "wifi": true, "phone_clipboard": true, "agent_activity": true},
         "agent": app.agent.state(),
-        "device": d.info(),
+        "device": d.device_json(),
         "live": true,
         "player": app.player.status(),
         "update": app.updater.status(),
@@ -2457,6 +2461,34 @@ mod tests {
         assert_eq!(a.devices.lock().await.mock.location, Some((51.6, -0.12)));
         let r = mirror_remove(State(a.clone()), Path(SECOND.into()), Query(ClearQ { clear: None })).await.unwrap();
         assert_eq!(r.0["mirrors"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn phones_that_reconnect_show_it_and_catch_up() {
+        let (a, m) = two_phones().await;
+        let _ = set_location(State(a.clone()), here(51.5, -0.12)).await.unwrap();
+        assert!(until(|| m.lock().unwrap().location == Some((51.5, -0.12))).await);
+        // the extra phone drops out: it waits, and goes to the newest position once it's back
+        m.lock().unwrap().down = true;
+        let _ = set_location(State(a.clone()), here(51.6, -0.12)).await.unwrap();
+        assert!(until(|| m.lock().unwrap().reconnecting).await);
+        let _ = set_location(State(a.clone()), here(51.7, -0.12)).await.unwrap();
+        let st = status(State(a.clone())).await.unwrap().0;
+        assert_eq!((st["mirrors"][0]["state"].as_str(), st["mirrors"][0]["error"].is_null()), (Some("reconnecting"), true));
+        m.lock().unwrap().down = false;
+        assert!(until(|| m.lock().unwrap().location == Some((51.7, -0.12))).await);
+        assert!(!m.lock().unwrap().reconnecting);
+        assert_eq!(status(State(a.clone())).await.unwrap().0["mirrors"][0]["state"], "ok");
+        // the main phone drops out: still connected, shown as reconnecting, locations refused
+        assert_eq!(status(State(a.clone())).await.unwrap().0["device"]["state"], "ok");
+        a.devices.lock().await.mock.down = true;
+        let st = status(State(a.clone())).await.unwrap().0;
+        assert_eq!((st["device"]["udid"].as_str(), st["device"]["state"].as_str()), (Some(MAIN), Some("reconnecting")));
+        let e = set_location(State(a.clone()), here(51.8, -0.12)).await.unwrap_err();
+        assert_eq!((e.0, e.1.as_str()), (409, crate::device::RECONNECTING));
+        assert_eq!(e.2.unwrap()["code"], "reconnecting");
+        a.devices.lock().await.mock.down = false;
+        let _ = set_location(State(a.clone()), here(51.8, -0.12)).await.unwrap();
     }
 
     #[tokio::test]

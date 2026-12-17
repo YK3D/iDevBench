@@ -11,6 +11,9 @@ use tokio::task::JoinHandle;
 
 pub type Devices = Arc<AsyncMutex<DeviceManager>>;
 
+/// How often a player waiting for a reconnecting iPhone tries the same position again.
+const RETRY_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
 #[derive(Clone, Debug)]
 pub struct Position {
     pub lat: f64,
@@ -55,6 +58,9 @@ pub struct PState {
     pub joy_bearing: f64,
     pub joy_speed_kmh: f64,
     pub joy_moving: bool,
+    /// The iPhone dropped out and is being reached again: the route's clock stands still at the
+    /// last position and carries on from there once the iPhone is back.
+    pub reconnecting: bool,
 }
 
 impl Default for PState {
@@ -77,6 +83,7 @@ impl Default for PState {
             joy_bearing: 0.0,
             joy_speed_kmh: 5.0,
             joy_moving: false,
+            reconnecting: false,
         }
     }
 }
@@ -126,7 +133,7 @@ impl Player {
             "name": s.name, "multiplier": s.multiplier, "loop": s.loop_mode, "jitter_m": s.jitter_m,
             "tick_s": s.tick_s, "laps": s.laps, "lap": s.current_lap(), "lap_limit": s.lap_limit,
             "held_at": s.held_at, "holds": holds, "direction": s.direction,
-            "position": s.position.as_ref().map(|p| p.json()), "error": s.error,
+            "position": s.position.as_ref().map(|p| p.json()), "error": s.error, "reconnecting": s.reconnecting,
             "joystick": {"bearing": s.joy_bearing, "speed_kmh": s.joy_speed_kmh, "moving": s.joy_moving},
         })
     }
@@ -136,6 +143,7 @@ impl Player {
             t.abort();
             let _ = t.await;
         }
+        self.st.lock().unwrap().reconnecting = false;
     }
 
     async fn require_connected(&self) -> Result<(), String> {
@@ -146,6 +154,16 @@ impl Player {
         }
     }
 
+    /// Like [`Self::require_connected`], and refuses while the iPhone is reconnecting, so a
+    /// teleport or clear that can't be sent doesn't stop the route first.
+    async fn require_reachable(&self) -> Result<(), String> {
+        self.require_connected().await?;
+        if self.devices.lock().await.reconnecting() {
+            return Err(crate::device::RECONNECTING.into());
+        }
+        Ok(())
+    }
+
     async fn send(&self, lat: f64, lon: f64, speed: f64, course: f64, jitter: bool) -> Result<(), String> {
         let (lat, lon) = {
             let j = self.st.lock().unwrap().jitter_m;
@@ -154,6 +172,31 @@ impl Player {
         self.devices.lock().await.set_location(lat, lon).await?;
         self.st.lock().unwrap().position = Some(Position::new(lat, lon, speed, course));
         Ok(())
+    }
+
+    /// Sends one position of a route or the joystick. While the iPhone is reconnecting it waits,
+    /// trying the same position again, so the movement carries on from where it stopped. Returns
+    /// whether it had to wait (the caller restarts its clock, so nothing jumps ahead).
+    async fn send_through(&self, lat: f64, lon: f64, speed: f64, course: f64, jitter: bool) -> Result<bool, String> {
+        let mut waited = false;
+        loop {
+            match self.send(lat, lon, speed, course, jitter).await {
+                Ok(()) => {
+                    if waited {
+                        self.st.lock().unwrap().reconnecting = false;
+                    }
+                    return Ok(waited);
+                }
+                Err(e) if !self.devices.lock().await.reconnecting() => return Err(e),
+                Err(_) => {
+                    if !waited {
+                        waited = true;
+                        self.st.lock().unwrap().reconnecting = true;
+                    }
+                    tokio::time::sleep(RETRY_EVERY).await;
+                }
+            }
+        }
     }
 
     pub async fn load(&self, tl: Arc<Timeline>, name: String) {
@@ -304,7 +347,7 @@ impl Player {
 
     pub async fn teleport(&self, lat: f64, lon: f64) -> Result<Value, String> {
         geo::validate_latlon(lat, lon)?;
-        self.require_connected().await?;
+        self.require_reachable().await?;
         let prev = self.st.lock().unwrap().position.clone();
         self.stop().await;
         self.send(lat, lon, 0.0, 0.0, false).await?;
@@ -317,8 +360,8 @@ impl Player {
     }
 
     pub async fn clear(&self) -> Result<(), String> {
+        self.require_reachable().await?;
         self.stop().await;
-        self.require_connected().await?;
         self.devices.lock().await.clear_location().await?;
         self.st.lock().unwrap().position = None;
         Ok(())
@@ -356,6 +399,7 @@ impl Player {
         let mut s = self.st.lock().unwrap();
         s.error = Some(e);
         s.state = "error".into();
+        s.reconnecting = false;
     }
 
     async fn run_timeline(self: Arc<Self>) {
@@ -369,9 +413,13 @@ impl Player {
                 (p, s.direction, at_end, s.loop_mode.clone(), tl.duration(), s.effective_tick(), s.state == "held")
             };
             let course = if dir > 0.0 { p.course } else { (p.course + 180.0) % 360.0 };
-            if let Err(e) = self.send(p.lat, p.lon, p.speed_ms, course, true).await {
-                self.fail(e).await;
-                return;
+            match self.send_through(p.lat, p.lon, p.speed_ms, course, true).await {
+                Ok(true) => last = Instant::now(), // the clock stood still while the iPhone was away
+                Ok(false) => {}
+                Err(e) => {
+                    self.fail(e).await;
+                    return;
+                }
             }
             if held {
                 return; // the device waits at the checkpoint until Continue
@@ -435,9 +483,13 @@ impl Player {
                 }
             };
             if let Some((lat, lon, v, b)) = next {
-                if let Err(e) = self.send(lat, lon, v, b, false).await {
-                    self.fail(e).await;
-                    return;
+                match self.send_through(lat, lon, v, b, false).await {
+                    Ok(true) => last = Instant::now(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        self.fail(e).await;
+                        return;
+                    }
                 }
             }
         }
@@ -516,6 +568,91 @@ mod tests {
         assert!(geo::haversine_m(devices.lock().await.mock.location.unwrap(), A) < 0.05);
         assert!(p.set_options(None, None, None, None, Some(-1)).is_err());
         assert_eq!(p.status()["lap_limit"], 1);
+    }
+
+    async fn until(f: impl Fn() -> bool) -> bool {
+        for _ in 0..400 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn keeps_its_place_while_the_iphone_reconnects() {
+        let (tl, _, _) = corner(None);
+        let (p, devices) = player().await;
+        p.load(tl.clone(), "drop".into()).await;
+        p.set_options(Some(10.0), None, None, Some(0.2), None).unwrap();
+        p.play().await.unwrap();
+        assert!(until(|| p.st.lock().unwrap().t > 2.0).await);
+        devices.lock().await.mock.down = true; // the cable is pulled
+        assert!(until(|| p.st.lock().unwrap().reconnecting).await);
+        assert_eq!(p.status()["reconnecting"], true);
+        let frozen = p.st.lock().unwrap().t;
+        let sent = devices.lock().await.mock.history.len();
+        // a teleport can't go out either, and doesn't stop the route
+        assert_eq!(p.teleport(51.0, 0.0).await.unwrap_err(), crate::device::RECONNECTING);
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        {
+            let s = p.st.lock().unwrap();
+            assert_eq!((s.state.as_str(), s.t), ("playing", frozen), "the route's clock stands still");
+        }
+        assert_eq!(devices.lock().await.mock.history.len(), sent);
+        devices.lock().await.mock.down = false; // plugged back in
+        assert!(until(|| !p.st.lock().unwrap().reconnecting).await);
+        let back = devices.lock().await.mock.history[sent];
+        let at = tl.at(frozen);
+        assert!(geo::haversine_m(back, (at.lat, at.lon)) < 0.01, "carries on from the position it stopped at");
+        assert!(until(|| p.st.lock().unwrap().t > frozen).await);
+        // 1.5 s away at 10x would be a 15 s jump; it moves on by a tick or two instead
+        assert!(p.st.lock().unwrap().t - frozen < 8.0, "{} then {}", frozen, p.st.lock().unwrap().t);
+        assert!(until(|| p.st.lock().unwrap().state == "finished").await);
+    }
+
+    #[tokio::test]
+    async fn pausing_or_losing_the_iphone_for_good_ends_the_wait() {
+        let (tl, _, _) = corner(None);
+        let (p, devices) = player().await;
+        p.load(tl, "drop".into()).await;
+        p.set_options(Some(10.0), None, None, Some(0.2), None).unwrap();
+        p.play().await.unwrap();
+        devices.lock().await.mock.down = true;
+        assert!(until(|| p.st.lock().unwrap().reconnecting).await);
+        p.pause().await;
+        {
+            let s = p.st.lock().unwrap();
+            assert_eq!((s.state.as_str(), s.reconnecting), ("paused", false));
+        }
+        p.resume().await.unwrap();
+        assert!(until(|| p.st.lock().unwrap().reconnecting).await);
+        devices.lock().await.mock.info = None; // the app gave up reaching it
+        assert!(until(|| p.st.lock().unwrap().state == "error").await);
+        let s = p.st.lock().unwrap();
+        assert!(!s.reconnecting && s.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_joystick_doesnt_jump_after_a_reconnect() {
+        let (p, devices) = player().await;
+        p.teleport(A.0, A.1).await.unwrap();
+        p.set_options(None, None, None, Some(0.2), None).unwrap();
+        p.joystick(true, Some(90.0), Some(36.0)).await.unwrap(); // 10 m/s
+        assert!(until(|| devices.try_lock().map(|d| d.mock.history.len()).unwrap_or(0) > 3).await);
+        devices.lock().await.mock.down = true;
+        assert!(until(|| p.st.lock().unwrap().reconnecting).await);
+        let sent = devices.lock().await.mock.history.len();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        devices.lock().await.mock.down = false;
+        assert!(until(|| devices.try_lock().map(|d| d.mock.history.len()).unwrap_or(0) > sent + 1).await);
+        let h = devices.lock().await.mock.history.clone();
+        // 1.5 s away at 10 m/s would be a 15 m jump
+        let step = geo::haversine_m(h[sent], h[sent + 1]);
+        assert!(step < 6.0, "moved {step} m in one step");
+        assert!(geo::haversine_m(h[sent - 1], h[sent]) < 6.0);
+        p.stop().await;
     }
 
     #[tokio::test]

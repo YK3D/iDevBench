@@ -12,6 +12,9 @@ pub struct MockDriver {
     pub info: Option<DeviceInfo>,
     pub location: Option<(f64, f64)>,
     pub history: Vec<(f64, f64)>,
+    /// Test switch: the pretend phone dropped out and is being reached again, as a real one does
+    /// when its cable is pulled. Locations are refused with `RECONNECTING` until it is turned off.
+    pub down: bool,
 }
 
 impl MockDriver {
@@ -39,11 +42,15 @@ impl MockDriver {
             notes: vec![],
         };
         self.info = Some(info.clone());
+        self.down = false;
         Ok(info)
     }
     pub fn set_location(&mut self, lat: f64, lon: f64) -> Result<(), String> {
         if self.info.is_none() {
             return Err("Not connected".into());
+        }
+        if self.down {
+            return Err(super::RECONNECTING.into());
         }
         self.location = Some((lat, lon));
         self.history.push((lat, lon));
@@ -53,6 +60,9 @@ impl MockDriver {
         Ok(())
     }
     pub fn clear_location(&mut self) -> Result<(), String> {
+        if self.down {
+            return Err(super::RECONNECTING.into());
+        }
         self.location = None;
         Ok(())
     }

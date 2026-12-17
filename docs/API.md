@@ -11,7 +11,7 @@ While iDevBench is open, other programs on the same computer can use the same HT
 
 | Method and path | Body | What it does |
 |---|---|---|
-| `GET /api/status` | | App version, the connected device, playback state |
+| `GET /api/status` | | App version, the connected device (`device.state`: `ok`, or `reconnecting` while it is reached again after a drop), playback state (`player.reconnecting` is true while a route or the joystick waits for the iPhone), and extra iPhones (`mirrors[].state`: `ok`, `reconnecting` or `lost`) |
 | `GET /api/devices?driver=pmd3` | | iPhones found over USB (`driver=mock` lists the simulator) |
 | `POST /api/connect` | `{"driver": "pmd3", "udid": null}` | Connect (first iPhone when `udid` is null). Use `"mock"` to try things without a phone |
 | `POST /api/disconnect` | `{}` | Disconnect |
@@ -21,6 +21,8 @@ While iDevBench is open, other programs on the same computer can use the same HT
 ```bash
 curl -X POST http://127.0.0.1:8766/api/connect -H "Content-Type: application/json" -d '{"driver":"pmd3"}'
 ```
+
+**An iPhone that drops out** (a cable pulled, Wi-Fi gone, the phone restarted) stays connected while the app reaches it again: after 2, 4 and 8 seconds, then every 15 seconds, for 2 minutes. Meanwhile `/api/status` shows `device.state: "reconnecting"`, and locations are refused at once with `409` and `{"outcome": "not_sent", "code": "reconnecting"}`. When it is back, it is put back at the last position, and a route or the joystick carries on from the same point (the route's clock stands still while it is away). After 2 minutes it is disconnected, and a route that was playing stops with the reason as its error.
 
 ```bash
 curl -X POST http://127.0.0.1:8766/api/location/set -H "Content-Type: application/json" -d '{"lat":48.8584,"lon":2.2945}'

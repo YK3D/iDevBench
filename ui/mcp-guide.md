@@ -27,7 +27,7 @@ The `idevbench` tools control a real iPhone connected to this computer, through 
 
 - `paused`: the person paused agents. Stop, tell them, and wait for them to resume; don't retry on your own.
 - `user_active`: the person is using the iPhone's screen right now. `wait` a few seconds, read the screen again, then go on from what it shows.
-- `reconnecting`: the iPhone went away for a moment (a cable or Wi-Fi), and mirroring is getting it back. `wait`, then read the screen again.
+- `reconnecting`: the iPhone went away for a moment (a cable or Wi-Fi), and the app is getting it back. `wait`, then read the screen (or `device_status`) again. A route that was playing waits and carries on by itself; don't start it again.
 
 If you lose track of what you already did (a long task, a new conversation), read `agent_activity` before repeating anything.
 

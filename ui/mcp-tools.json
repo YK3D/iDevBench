@@ -46,7 +46,7 @@
     "get_status"
    ],
    "toolset": "core",
-   "description": "iDevBench's state: the connected iPhone, location playback (state, position, speed), the app version, and whether the person paused agents (`agent.paused`: then stop and wait).",
+   "description": "iDevBench's state: the connected iPhone, location playback (state, position, speed), the app version, and whether the person paused agents (`agent.paused`: then stop and wait). `device.state` is `reconnecting` while the iPhone is being reached again after a drop: wait; a playing route carries on by itself.",
    "inputSchema": {
     "type": "object",
     "properties": {},
