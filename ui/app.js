@@ -3807,6 +3807,29 @@ async function renderAgentSetup() {
     "Add it for my user account, not just this folder. Then reload your tools if needed and call the idevbench \"guide\" tool, which explains how to use the phone. If you can't add MCP servers yourself, tell me exactly where to paste these settings.",
   ].join("\n");
   $("agent-claude-status").textContent = m.claude_desktop ? "" : "Claude Desktop doesn't seem to be installed.";
+  renderAgentToolsets(m.toolsets || []);
+}
+// Settings › AI agents › What the agent can use: groups of MCP tools (settings.mcp_toolsets; none saved = all).
+function renderAgentToolsets(sets) {
+  const box = $("agent-toolsets");
+  const saved = settings().mcp_toolsets;
+  const on = (id) => !Array.isArray(saved) || !saved.length || saved.includes(id);
+  box.replaceChildren(...sets.map((t) => {
+    const label = document.createElement("label");
+    label.className = "check";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = on(t.id);
+    input.dataset.toolset = t.id;
+    input.addEventListener("change", () => {
+      const ticked = [...box.querySelectorAll("input")].filter((i) => i.checked).map((i) => i.dataset.toolset);
+      if (!ticked.length) { input.checked = true; toast("Leave at least one group on.", true); return; }
+      settings().mcp_toolsets = ticked.length === sets.length ? [] : ticked;
+      saveSettingsSoon();
+    });
+    label.append(input, ` ${t.title || t.id}`);
+    return label;
+  }));
 }
 $("btn-agent-setup").onclick = () => openSettings("agents");
 $("btn-agent-copy").onclick = guard(async () => {

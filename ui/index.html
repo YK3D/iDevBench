@@ -631,6 +631,9 @@
       <p class="hint">Let an AI agent (Claude, ChatGPT Codex, Cursor, Gemini and others) use your iPhone through iDevBench: see and control the screen, set its location and drive routes. Copy this prompt and paste it into the agent once. Keep iDevBench open while the agent works.</p>
       <textarea id="agent-prompt" rows="9" readonly spellcheck="false"></textarea>
       <div class="field-row"><button id="btn-agent-copy" type="button" class="primary grow">Copy prompt</button></div>
+      <h3>What the agent can use</h3>
+      <p class="hint">Some AI apps work better with fewer tools. Untick what the agent doesn't need; it sees the change the next time it loads its tools.</p>
+      <div id="agent-toolsets" class="checks"></div>
       <h3>Claude Desktop</h3>
       <p class="hint">The Claude app for Windows and Mac can't set this up from a chat. This button adds iDevBench to it; then quit Claude completely and open it again.</p>
       <div class="field-row"><button id="btn-agent-claude" type="button" class="fixed">Add to Claude Desktop</button><span id="agent-claude-status" class="small muted"></span></div>

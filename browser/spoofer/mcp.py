@@ -21,7 +21,8 @@ import httpx
 
 from . import __version__
 
-VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+EDITION = "browser"
 _spec: Optional[dict] = None
 
 
@@ -44,7 +45,40 @@ def _error(mid: Any, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
 
 
-async def handle(msg: Any, app: Any, static: Path) -> Optional[dict]:
+def in_edition(tool: dict) -> bool:
+    """Whether a tool in mcp-tools.json runs in this edition: no ``editions`` list means both."""
+    return EDITION in tool.get("editions", [EDITION])
+
+
+def toolsets(app: Any, query: Optional[str]) -> Optional[list[str]]:
+    """The tool groups an agent gets: ``?toolsets=a,b`` on the /mcp address, else *Settings › AI
+    agents*, else all of them (None). Groups marked ``always`` are always included."""
+    if query is not None:
+        chosen = [s.strip() for s in query.split(",") if s.strip()]
+    else:
+        saved = (app.state.s.store.load().get("settings") or {}).get("mcp_toolsets")
+        chosen = [s for s in saved if isinstance(s, str)] if isinstance(saved, list) else []
+    return chosen or None
+
+
+def listed(s: dict, chosen: Optional[list[str]]) -> list[dict]:
+    always = {k for k, v in s.get("toolsets", {}).items() if v.get("always")}
+    return [{k: t[k] for k in ("name", "description", "inputSchema")} for t in s["tools"]
+            if in_edition(t) and (chosen is None or t.get("toolset") in always or t.get("toolset") in chosen)]
+
+
+def choosable_toolsets(s: dict) -> list[dict]:
+    """The groups of tools a user can turn on or off in Settings › AI agents (those with tools in this edition)."""
+    return [{"id": k, "title": v.get("title")} for k, v in s.get("toolsets", {}).items()
+            if not v.get("always") and any(t.get("toolset") == k and in_edition(t) for t in s["tools"])]
+
+
+def find(s: dict, name: Any) -> Optional[dict]:
+    """A tool by its name, or by the name it had before the tools were grouped (kept for one release)."""
+    return next((t for t in s["tools"] if t["name"] == name), None) or next((t for t in s["tools"] if name in t.get("aliases", [])), None)
+
+
+async def handle(msg: Any, app: Any, static: Path, query: Optional[str] = None) -> Optional[dict]:
     """One JSON-RPC message -> the answer, or None for a notification."""
     if not isinstance(msg, dict):
         return _error(None, -32600, "Send one JSON-RPC message at a time")
@@ -59,17 +93,32 @@ async def handle(msg: Any, app: Any, static: Path) -> Optional[dict]:
     if method == "ping":
         return _reply(mid, {})
     if method == "tools/list":
-        return _reply(mid, {"tools": [{k: t[k] for k in ("name", "description", "inputSchema")} for t in s["tools"]]})
+        return _reply(mid, {"tools": listed(s, toolsets(app, query))})
     if method == "tools/call":
-        tool = next((t for t in s["tools"] if t["name"] == params.get("name")), None)
+        tool = find(s, params.get("name"))
         if tool is None:
             return _error(mid, -32602, f"Unknown tool '{params.get('name')}'")
+        if not in_edition(tool):
+            return _reply(mid, {"content": [_text(UNAVAILABLE)], "isError": True})
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         try:
-            return _reply(mid, {"content": await run(tool, dict(args), app)})
+            content = await run(tool, dict(args), app)
         except _ToolError as e:
             return _reply(mid, {"content": [_text(str(e))], "isError": True})
+        result: dict = {"content": content}
+        # JSON results also go out as structured content (the text copy is for older clients).
+        if content and content[0].get("type") == "text":
+            try:
+                structured = json.loads(content[0]["text"])
+            except ValueError:
+                structured = None
+            if isinstance(structured, dict):
+                result["structuredContent"] = structured
+        return _reply(mid, result)
     return _error(mid, -32601, f"Method not found: {method}")
+
+
+UNAVAILABLE = "This tool is only in the standalone app (iDevBench.exe), not in the browser edition."
 
 
 class _ToolError(Exception):
@@ -181,10 +230,13 @@ def add_to_claude_desktop(host: str) -> list[str]:
     return written
 
 
-def bridge(port: Optional[int]) -> None:
+def bridge(port: Optional[int], tools: Optional[str] = None) -> None:
     """``--mcp``: for AI apps that start MCP servers as programs (Claude Desktop and others). Passes each
-    message from stdin to the running app's /mcp and prints the answer; the app must be open."""
+    message from stdin to the running app's /mcp and prints the answer; the app must be open.
+    ``--tools location,screen`` offers only those groups of tools (``toolsets`` in mcp-tools.json)."""
     urls = [f"http://127.0.0.1:{port}/mcp"] if port else ["http://127.0.0.1:8766/mcp", "http://127.0.0.1:8765/mcp"]
+    if tools:
+        urls = [f"{u}?toolsets={quote(tools, safe='')}" for u in urls]
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for line in sys.stdin:
         if not line.strip():

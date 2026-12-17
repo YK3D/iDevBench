@@ -339,7 +339,21 @@ fn host_of(headers: &axum::http::HeaderMap) -> String {
 async fn mcp_setup(headers: axum::http::HeaderMap) -> R {
     let mut v = mcp_command(&host_of(&headers));
     v["claude_desktop"] = json!(claude_desktop_configs().iter().any(|p| p.exists()));
+    v["toolsets"] = mcp_choosable_toolsets(mcp_spec());
     Ok(Json(v))
+}
+
+/// The groups of tools a user can turn on or off in Settings › AI agents (those with tools in this edition).
+fn mcp_choosable_toolsets(spec: &Value) -> Value {
+    let sets = spec["toolsets"].as_object().cloned().unwrap_or_default();
+    let tools = spec["tools"].as_array().cloned().unwrap_or_default();
+    Value::Array(
+        sets.iter()
+            .filter(|(_, v)| !v["always"].as_bool().unwrap_or(false))
+            .filter(|(k, _)| tools.iter().any(|t| t["toolset"] == k.as_str() && mcp_in_edition(t)))
+            .map(|(k, v)| json!({"id": k, "title": v["title"]}))
+            .collect(),
+    )
 }
 
 /// Claude Desktop's config files: %APPDATA%\Claude (or the Microsoft Store copy's), ~/Library/Application Support/Claude, ~/.config/Claude.
@@ -391,8 +405,49 @@ async fn mcp_claude_desktop(headers: axum::http::HeaderMap) -> R {
     Ok(Json(json!({"paths": written})))
 }
 
+/// MCP protocol versions this server speaks, newest first.
+const MCP_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Which edition a tool in ui/mcp-tools.json runs in: no `editions` list means both.
+fn mcp_in_edition(tool: &Value) -> bool {
+    tool["editions"].as_array().is_none_or(|e| e.iter().any(|x| x == "standalone"))
+}
+
+/// The tool groups an agent gets: `?toolsets=a,b` on the /mcp address, else *Settings › AI agents*,
+/// else all of them. Groups marked `always` (the guide, status, wait) are always included.
+fn mcp_toolsets(app: &App, query: Option<&str>) -> Option<Vec<String>> {
+    let chosen: Vec<String> = match query {
+        Some(q) => q.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        None => app.store.load()["settings"]["mcp_toolsets"].as_array()?.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+    };
+    (!chosen.is_empty()).then_some(chosen)
+}
+
+fn mcp_listed(spec: &Value, toolsets: Option<&[String]>) -> Vec<Value> {
+    let always = |set: &str| spec["toolsets"][set]["always"].as_bool().unwrap_or(false);
+    spec["tools"].as_array().into_iter().flatten()
+        .filter(|t| mcp_in_edition(t))
+        .filter(|t| {
+            let set = t["toolset"].as_str().unwrap_or("");
+            toolsets.is_none_or(|c| always(set) || c.iter().any(|s| s == set))
+        })
+        .map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}))
+        .collect()
+}
+
+/// A tool by its name, or by the name it had before the tools were grouped (kept for one release).
+fn mcp_find<'a>(spec: &'a Value, name: &str) -> Option<&'a Value> {
+    let tools = spec["tools"].as_array()?;
+    tools.iter().find(|t| t["name"] == name).or_else(|| tools.iter().find(|t| t["aliases"].as_array().is_some_and(|a| a.iter().any(|x| x == name))))
+}
+
+#[derive(Deserialize, Default)]
+struct McpQ {
+    toolsets: Option<String>,
+}
+
 /// Model Context Protocol over HTTP (JSON answers, no sessions): `claude mcp add --transport http idevbench http://127.0.0.1:8766/mcp`.
-async fn mcp(State(app): State<App>, body: axum::body::Bytes) -> Response {
+async fn mcp(State(app): State<App>, Query(q): Query<McpQ>, body: axum::body::Bytes) -> Response {
     let reply = |id: Value, r: Value| Json(json!({"jsonrpc": "2.0", "id": id, "result": r})).into_response();
     let error = |id: Value, code: i64, m: &str| Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": m}})).into_response();
     let Ok(msg) = serde_json::from_slice::<Value>(&body) else { return error(Value::Null, -32700, "Parse error") };
@@ -404,25 +459,31 @@ async fn mcp(State(app): State<App>, body: axum::body::Bytes) -> Response {
     match msg["method"].as_str().unwrap_or("") {
         "initialize" => {
             let asked = msg["params"]["protocolVersion"].as_str().unwrap_or("");
-            let version = if ["2025-06-18", "2025-03-26", "2024-11-05"].contains(&asked) { asked } else { "2025-06-18" };
+            let version = if MCP_VERSIONS.contains(&asked) { asked } else { MCP_VERSIONS[0] };
             reply(id, json!({"protocolVersion": version, "capabilities": {"tools": {}}, "instructions": spec["instructions"],
                 "serverInfo": {"name": "idevbench", "version": crate::updater::current_version().to_string()}}))
         }
         "ping" => reply(id, json!({})),
-        "tools/list" => {
-            let tools: Vec<Value> = spec["tools"].as_array().into_iter().flatten()
-                .map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}))
-                .collect();
-            reply(id, json!({"tools": tools}))
-        }
+        "tools/list" => reply(id, json!({"tools": mcp_listed(spec, mcp_toolsets(&app, q.toolsets.as_deref()).as_deref())})),
         "tools/call" => {
             let name = msg["params"]["name"].as_str().unwrap_or("");
-            let Some(tool) = spec["tools"].as_array().into_iter().flatten().find(|t| t["name"] == name) else {
+            let Some(tool) = mcp_find(spec, name) else {
                 return error(id, -32602, &format!("Unknown tool '{name}'"));
             };
+            if !mcp_in_edition(tool) {
+                return reply(id, json!({"content": [{"type": "text", "text": "This tool isn't available in this edition of iDevBench."}], "isError": true}));
+            }
             let args = msg["params"]["arguments"].as_object().cloned().unwrap_or_default();
             match mcp_run(&app, tool, args).await {
-                Ok(content) => reply(id, json!({"content": content})),
+                Ok(content) => {
+                    // JSON results also go out as structured content (the text copy is for older clients).
+                    let structured = content.first().filter(|c| c["type"] == "text").and_then(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok()).filter(Value::is_object);
+                    let mut r = json!({"content": content});
+                    if let Some(s) = structured {
+                        r["structuredContent"] = s;
+                    }
+                    reply(id, r)
+                }
                 Err(e) => reply(id, json!({"content": [{"type": "text", "text": e}], "isError": true})),
             }
         }
@@ -1742,49 +1803,91 @@ mod tests {
         assert_eq!(screen_stop(State(a.clone())).await.unwrap_or_else(|e| panic!("{}", e.1)).0["state"], "off");
     }
 
+    async fn mcp_rpc(a: &App, toolsets: Option<&str>, method: &str, params: Value) -> Value {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
+        let q = McpQ { toolsets: toolsets.map(String::from) };
+        let r = mcp(State(a.clone()), Query(q), axum::body::Bytes::from(body)).await;
+        serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 24).await.unwrap()).unwrap()
+    }
+
     #[tokio::test]
     async fn mcp_drives_location_and_mirroring() {
         let a = app();
-        let rpc = |method: &str, params: Value| {
-            let a = a.clone();
-            let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
-            async move {
-                let r = mcp(State(a), axum::body::Bytes::from(body)).await;
-                serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 24).await.unwrap()).unwrap()
-            }
-        };
+        let rpc = |method: &'static str, params: Value| mcp_rpc(&a, None, method, params);
         let call = |name: &str, args: Value| rpc("tools/call", json!({"name": name, "arguments": args}));
         let init = rpc("initialize", json!({"protocolVersion": "2025-03-26"})).await;
         assert_eq!((init["result"]["protocolVersion"].as_str(), init["result"]["serverInfo"]["name"].as_str()), (Some("2025-03-26"), Some("idevbench")));
-        let tools = rpc("tools/list", json!({})).await["result"]["tools"].as_array().unwrap().len();
-        assert!(tools >= 30, "{tools}");
-        let note = mcp(State(a.clone()), axum::body::Bytes::from(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)).await;
+        assert_eq!(rpc("initialize", json!({"protocolVersion": "1999-01-01"})).await["result"]["protocolVersion"], MCP_VERSIONS[0]);
+        let list = rpc("tools/list", json!({})).await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() >= 30, "{}", tools.len());
+        let tap = tools.iter().find(|t| t["name"] == "screen_tap").expect("screen_tap");
+        assert!(tap.get("call").is_none() && tap.get("aliases").is_none());
+        assert_eq!(tap["inputSchema"]["required"], json!(["x", "y"]));
+        assert!(tools.iter().all(|t| t["name"].as_str().unwrap().chars().all(|c| c.is_ascii_alphanumeric() || c == '_')));
+        let note = mcp(State(a.clone()), Query(McpQ::default()), axum::body::Bytes::from(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)).await;
         assert_eq!(note.status(), StatusCode::ACCEPTED);
         assert_eq!(rpc("nope", json!({})).await["error"]["code"], -32601);
 
-        assert!(call("tap", json!({"x": 0.5, "y": 0.5})).await["result"]["isError"].as_bool().unwrap());
+        assert!(call("screen_tap", json!({"x": 0.5, "y": 0.5})).await["result"]["isError"].as_bool().unwrap());
         for (name, args) in [
-            ("connect_device", json!({"driver": "mock"})),
-            ("set_location", json!({"lat": 48.8584, "lon": 2.2945})),
-            ("start_mirroring", json!({"driver": "mock"})),
-            ("tap", json!({"x": 0.5, "y": 0.9})),
-            ("gesture", json!({"name": "app_switcher"})),
-            ("press_key", json!({"usage": 4, "command": true})),
-            ("phone_performance", json!({})),
+            ("device_connect", json!({"driver": "mock"})),
+            ("location_set", json!({"lat": 48.8584, "lon": 2.2945})),
+            ("screen_start", json!({"driver": "mock"})),
+            ("screen_tap", json!({"x": 0.5, "y": 0.9})),
+            ("screen_gesture", json!({"name": "app_switcher"})),
+            ("screen_key", json!({"usage": 4, "command": true})),
+            ("device_performance", json!({})),
             ("wait", json!({"ms": 1})),
+            // the names from before the tools were grouped still work
+            ("tap", json!({"x": 0.4, "y": 0.4})),
+            ("set_location", json!({"lat": 48.8585, "lon": 2.2945})),
         ] {
             let r = call(name, args).await;
             assert!(r["result"]["isError"].is_null(), "{name}: {r}");
         }
         assert!(a.screen.sim_inputs().contains(&crate::screen::Input::Gesture("app_switcher")));
-        let route = call("drive_route", json!({"waypoints": [{"lat": 51.5, "lon": -0.12}, {"lat": 51.501, "lon": -0.12}], "legs": [{"mode": "straight"}]})).await;
+        let route = call("location_drive_route", json!({"waypoints": [{"lat": 51.5, "lon": -0.12}, {"lat": 51.501, "lon": -0.12}], "legs": [{"mode": "straight"}]})).await;
         let text: Value = serde_json::from_str(route["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert!(text["id"].is_string() && text["summary"].is_object(), "{route}");
+        assert_eq!(route["result"]["structuredContent"], text);
         assert_eq!(a.player.status()["state"], "playing");
-        let fav = call("list_favourites", json!({})).await;
+        let fav = call("location_favourites", json!({})).await;
         assert!(!fav["result"]["content"][0]["text"].as_str().unwrap().contains("settings"));
-        let shot = call("screenshot", json!({})).await;
+        let shot = call("screen_screenshot", json!({})).await;
         assert!(shot["result"]["isError"].as_bool().unwrap());
+        assert_eq!(call("nope", json!({})).await["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    async fn mcp_toolsets_choose_what_agents_see() {
+        let a = app();
+        let names = |v: Value| v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let location = names(mcp_rpc(&a, Some("location"), "tools/list", json!({})).await);
+        assert!(location.contains(&"location_set".to_string()) && location.contains(&"guide".to_string()) && location.contains(&"wait".to_string()));
+        assert!(!location.iter().any(|n| n.starts_with("screen_")), "{location:?}");
+        // Settings › AI agents, when the address names no toolsets
+        a.store.save(&json!({"settings": {"mcp_toolsets": ["screen"]}})).unwrap();
+        let screen = names(mcp_rpc(&a, None, "tools/list", json!({})).await);
+        assert!(screen.contains(&"screen_tap".to_string()) && !screen.contains(&"location_set".to_string()));
+        // a tool outside the chosen sets can still be called
+        let r = mcp_rpc(&a, Some("screen"), "tools/call", json!({"name": "device_connect", "arguments": {"driver": "mock"}})).await;
+        assert!(r["result"]["isError"].is_null(), "{r}");
+    }
+
+    #[test]
+    fn mcp_tool_file_is_consistent() {
+        let spec = mcp_spec();
+        let mut seen = std::collections::HashSet::new();
+        for t in spec["tools"].as_array().unwrap() {
+            let set = t["toolset"].as_str().unwrap_or_else(|| panic!("{} has no toolset", t["name"]));
+            assert!(spec["toolsets"][set].is_object(), "{} is in an unknown toolset {set}", t["name"]);
+            for n in std::iter::once(&t["name"]).chain(t["aliases"].as_array().into_iter().flatten()) {
+                assert!(seen.insert(n.as_str().unwrap().to_string()), "{n} is used twice");
+            }
+            let name = t["name"].as_str().unwrap();
+            assert!(name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -1799,6 +1902,8 @@ mod tests {
         let setup = mcp_setup(h.clone()).await.unwrap_or_else(|e| panic!("{}", e.1)).0;
         assert_eq!(setup["url"], "http://127.0.0.1:9123/mcp");
         assert_eq!(setup["args"], json!(["--mcp", "--port", "9123"]));
+        let sets: Vec<&str> = setup["toolsets"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert!(sets.contains(&"location") && sets.contains(&"screen") && !sets.contains(&"core"), "{sets:?}");
         let _ = mcp_claude_desktop(h).await.unwrap_or_else(|e| panic!("{}", e.1));
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         std::env::remove_var("SPOOFER_CLAUDE_DESKTOP_DIR");

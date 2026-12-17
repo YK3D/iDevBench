@@ -111,6 +111,7 @@ def main() -> None:
     ap.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--wait-pid", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--mcp", action="store_true", help="connect an AI app (MCP over stdio) to the running app")
+    ap.add_argument("--tools", help="with --mcp: offer only these groups of tools, e.g. location,screen")
     args = ap.parse_args()
 
     from spoofer import __version__
@@ -118,7 +119,7 @@ def main() -> None:
     if args.mcp:
         from spoofer.mcp import bridge
 
-        bridge(args.port if "--port" in sys.argv else None)
+        bridge(args.port if "--port" in sys.argv else None, args.tools)
         return
 
     if args.version:

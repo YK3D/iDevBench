@@ -1063,6 +1063,7 @@ async def pick_folder():
 async def mcp_setup(request: Request):
     v = mcp.command(request.headers.get("host", "127.0.0.1:8765"))
     v["claude_desktop"] = any(p.exists() for p in mcp.claude_desktop_configs())
+    v["toolsets"] = mcp.choosable_toolsets(mcp.spec(STATIC))
     return v
 
 
@@ -1078,7 +1079,7 @@ async def mcp_post(request: Request):
         msg = json.loads(await request.body())
     except ValueError:
         return JSONResponse(mcp._error(None, -32700, "Parse error"))
-    answer = await mcp.handle(msg, app, STATIC)
+    answer = await mcp.handle(msg, app, STATIC, request.query_params.get("toolsets"))
     return Response(status_code=202) if answer is None else JSONResponse(answer)
 
 

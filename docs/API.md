@@ -111,7 +111,18 @@ with connect("ws://127.0.0.1:8766/api/screen/ws") as ws:
 
 ## AI agents (MCP)
 
-iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server: AI agents (Claude, Codex, Cursor, Gemini, VS Code and others) get tools for everything the app does with the phone. Location: `get_status`, `list_devices`, `connect_device`, `search_place`, `parse_map_link`, `set_location`, `clear_location`, `drive_route`, `play_track`, `playback`, `seek_playback`, `playback_options`, `joystick`, `list_favourites`, `mount_developer_image`, `reveal_developer_mode`. Screen: `start_mirroring`, `stop_mirroring`, `mirroring_status`, `screenshot`, `tap`, `long_press`, `swipe`, `gesture`, `press_button`, `type_text`, `press_key`, `refresh_mirroring`, `phone_performance`, `wait`. And `guide`, which teaches the agent how to work with the phone (no skill files to install). The list and descriptions are in [`ui/mcp-tools.json`](../ui/mcp-tools.json), the guide in [`ui/mcp-guide.md`](../ui/mcp-guide.md). The app must be open.
+iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server: AI agents (Claude, Codex, Cursor, Gemini, VS Code and others) get tools for everything the app does with the phone. The tools come in groups, and each name starts with its group:
+
+| Group | Tools |
+|---|---|
+| Always there | `guide` (teaches the agent how to work with the phone; no skill files to install), `device_status`, `wait` |
+| `device` | `device_list`, `device_connect`, `device_disconnect`, `device_mount_image`, `device_reveal_developer_mode`, `device_performance` |
+| `location` | `location_search`, `location_parse_link`, `location_set`, `location_clear`, `location_drive_route`, `location_play_track`, `location_playback`, `location_seek`, `location_playback_options`, `location_joystick`, `location_favourites` |
+| `screen` | `screen_start`, `screen_stop`, `screen_status`, `screen_screenshot`, `screen_tap`, `screen_long_press`, `screen_swipe`, `screen_gesture`, `screen_button`, `screen_type`, `screen_key`, `screen_refresh` |
+
+The list and descriptions are in [`ui/mcp-tools.json`](../ui/mcp-tools.json), the guide in [`ui/mcp-guide.md`](../ui/mcp-guide.md). The app must be open. The names the tools had before they were grouped (`tap`, `set_location`, `start_mirroring` …) still work for now, but agents only see the new ones.
+
+**Fewer tools.** Some AI apps work better with fewer tools. Choose the groups in *Settings › AI agents*, or put them in the address: `http://127.0.0.1:8766/mcp?toolsets=location,screen` (with `--mcp`: `--mcp --tools location,screen`). The tools that are always there come with any choice.
 
 **The easy way:** *Settings › AI agents* (or *Connect an AI agent* in the Mirroring section) has a prompt to copy and paste into the agent once; the agent adds iDevBench to its own settings. Claude Desktop can't do that from a chat, so the same page has *Add to Claude Desktop*.
 

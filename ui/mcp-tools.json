@@ -1,8 +1,24 @@
 {
- "instructions": "Controls a real iPhone through the iDevBench app: its GPS location (teleport, routes, tracks, joystick) and, with iOS 27+, its screen. Call the guide tool first: it explains how to work with the phone. For the screen: start_mirroring once, then repeat screenshot, one action, screenshot. Positions are fractions of the screenshot. Don't buy, send, post or delete anything unless the user asked for exactly that. Enter the passcode only if the user asks you to and gives it to you; never store or repeat it.",
+ "instructions": "Controls a real iPhone through the iDevBench app: its GPS location (teleport, routes, tracks, joystick) and, with iOS 27+, its screen. Call the guide tool first: it explains how to work with the phone. For the screen: screen_start once, then repeat screen_screenshot, one action, screen_screenshot. Positions are fractions of the screenshot. Don't buy, send, post or delete anything unless the user asked for exactly that. Enter the passcode only if the user asks you to and gives it to you; never store or repeat it.",
+ "toolsets": {
+  "core": {
+   "title": "Always on: the guide, the app's status, waiting",
+   "always": true
+  },
+  "device": {
+   "title": "Connect and prepare the iPhone"
+  },
+  "location": {
+   "title": "Location: teleport, routes, tracks, joystick"
+  },
+  "screen": {
+   "title": "Screen: mirroring, screenshots, touches, buttons, typing"
+  }
+ },
  "tools": [
   {
    "name": "guide",
+   "toolset": "core",
    "description": "How to use the iPhone through these tools: the look-act-look loop, positions, scrolling, typing, gestures, routes, what not to do, and the passcode rules. Read it before the first action.",
    "inputSchema": {
     "type": "object",
@@ -17,7 +33,11 @@
    ]
   },
   {
-   "name": "get_status",
+   "name": "device_status",
+   "aliases": [
+    "get_status"
+   ],
+   "toolset": "core",
    "description": "iDevBench's state: the connected iPhone, location playback (state, position, speed) and the app version.",
    "inputSchema": {
     "type": "object",
@@ -42,7 +62,11 @@
    ]
   },
   {
-   "name": "list_devices",
+   "name": "device_list",
+   "aliases": [
+    "list_devices"
+   ],
+   "toolset": "device",
    "description": "iPhones connected to this computer (USB or Wi-Fi).",
    "inputSchema": {
     "type": "object",
@@ -58,7 +82,11 @@
    ]
   },
   {
-   "name": "connect_device",
+   "name": "device_connect",
+   "aliases": [
+    "connect_device"
+   ],
+   "toolset": "device",
    "description": "Connect to an iPhone for the location tools: the first one found unless udid is given. driver 'mock' uses a pretend phone (no iPhone needed). connection: auto, usb or network.",
    "inputSchema": {
     "type": "object",
@@ -96,8 +124,12 @@
    ]
   },
   {
-   "name": "disconnect_device",
-   "description": "Disconnect from the iPhone (its simulated location stays until clear_location).",
+   "name": "device_disconnect",
+   "aliases": [
+    "disconnect_device"
+   ],
+   "toolset": "device",
+   "description": "Disconnect from the iPhone (its simulated location stays until location_clear).",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -113,7 +145,11 @@
    ]
   },
   {
-   "name": "mount_developer_image",
+   "name": "device_mount_image",
+   "aliases": [
+    "mount_developer_image"
+   ],
+   "toolset": "device",
    "description": "Mount Apple's Developer Disk Image, which location simulation and mirroring need (normally done when connecting). The iPhone must be unlocked.",
    "inputSchema": {
     "type": "object",
@@ -130,7 +166,11 @@
    ]
   },
   {
-   "name": "reveal_developer_mode",
+   "name": "device_reveal_developer_mode",
+   "aliases": [
+    "reveal_developer_mode"
+   ],
+   "toolset": "device",
    "description": "Make the iPhone show its Developer Mode switch (Settings > Privacy & Security); the user then turns it on and restarts the phone.",
    "inputSchema": {
     "type": "object",
@@ -147,7 +187,11 @@
    ]
   },
   {
-   "name": "search_place",
+   "name": "location_search",
+   "aliases": [
+    "search_place"
+   ],
+   "toolset": "location",
    "description": "Find a place by name or address; returns candidates with lat and lon.",
    "inputSchema": {
     "type": "object",
@@ -169,7 +213,11 @@
    ]
   },
   {
-   "name": "parse_map_link",
+   "name": "location_parse_link",
+   "aliases": [
+    "parse_map_link"
+   ],
+   "toolset": "location",
    "description": "Coordinates from a Google Maps link or pasted coordinates.",
    "inputSchema": {
     "type": "object",
@@ -191,8 +239,12 @@
    ]
   },
   {
-   "name": "set_location",
-   "description": "Teleport: the iPhone reports this GPS position until changed or cleared (connect_device first).",
+   "name": "location_set",
+   "aliases": [
+    "set_location"
+   ],
+   "toolset": "location",
+   "description": "Teleport: the iPhone reports this GPS position until changed or cleared (device_connect first).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -221,7 +273,11 @@
    ]
   },
   {
-   "name": "clear_location",
+   "name": "location_clear",
+   "aliases": [
+    "clear_location"
+   ],
+   "toolset": "location",
    "description": "Stop spoofing: the iPhone goes back to its real GPS position.",
    "inputSchema": {
     "type": "object",
@@ -238,8 +294,12 @@
    ]
   },
   {
-   "name": "drive_route",
-   "description": "Build a route through 2 or more checkpoints and play it on the iPhone at realistic speeds. legs: one per stretch between checkpoints (so checkpoints - 1), each with mode car, bike, foot, sea or straight and an optional cruise_kmh. closed: true returns to the start. Returns the route's id and summary (distance, duration). Control it with playback.",
+   "name": "location_drive_route",
+   "aliases": [
+    "drive_route"
+   ],
+   "toolset": "location",
+   "description": "Build a route through 2 or more checkpoints and play it on the iPhone at realistic speeds. legs: one per stretch between checkpoints (so checkpoints - 1), each with mode car, bike, foot, sea or straight and an optional cruise_kmh. closed: true returns to the start. Returns the route's id and summary (distance, duration). Control it with location_playback.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -340,7 +400,11 @@
    ]
   },
   {
-   "name": "play_track",
+   "name": "location_play_track",
+   "aliases": [
+    "play_track"
+   ],
+   "toolset": "location",
    "description": "Play a track of points on the iPhone, like a GPX file: points are [lat, lon] or [lat, lon, seconds from the start]. Without times it moves at cruise_kmh.",
    "inputSchema": {
     "type": "object",
@@ -403,7 +467,11 @@
    ]
   },
   {
-   "name": "playback",
+   "name": "location_playback",
+   "aliases": [
+    "playback"
+   ],
+   "toolset": "location",
    "description": "Control the loaded route or track: play, pause, resume, continue (after a hold checkpoint), stop.",
    "inputSchema": {
     "type": "object",
@@ -433,7 +501,11 @@
    ]
   },
   {
-   "name": "seek_playback",
+   "name": "location_seek",
+   "aliases": [
+    "seek_playback"
+   ],
+   "toolset": "location",
    "description": "Jump to t seconds into the loaded route.",
    "inputSchema": {
     "type": "object",
@@ -456,7 +528,11 @@
    ]
   },
   {
-   "name": "playback_options",
+   "name": "location_playback_options",
+   "aliases": [
+    "playback_options"
+   ],
+   "toolset": "location",
    "description": "Playback options: multiplier (speed factor), loop ('off', 'loop' or 'bounce'), jitter_m (GPS noise in metres), tick_s (seconds between updates), lap_limit (0 = no limit).",
    "inputSchema": {
     "type": "object",
@@ -492,7 +568,11 @@
    ]
   },
   {
-   "name": "joystick",
+   "name": "location_joystick",
+   "aliases": [
+    "joystick"
+   ],
+   "toolset": "location",
    "description": "Walk or drive live from the current position: moving true with a bearing (degrees, 0 = north) and speed_kmh; moving false stops.",
    "inputSchema": {
     "type": "object",
@@ -523,7 +603,11 @@
    ]
   },
   {
-   "name": "list_favourites",
+   "name": "location_favourites",
+   "aliases": [
+    "list_favourites"
+   ],
+   "toolset": "location",
    "description": "The user's saved favourite places (name, lat, lon).",
    "inputSchema": {
     "type": "object",
@@ -545,8 +629,12 @@
    ]
   },
   {
-   "name": "start_mirroring",
-   "description": "Start screen mirroring; needed before screenshot and any touch, button or typing. Needs iOS 27+, Developer Mode, the cable and an unlocked iPhone. driver 'mock' uses a pretend screen.",
+   "name": "screen_start",
+   "aliases": [
+    "start_mirroring"
+   ],
+   "toolset": "screen",
+   "description": "Start screen mirroring; needed before screen_screenshot and any touch, button or typing. Needs iOS 27+, Developer Mode, the cable and an unlocked iPhone. driver 'mock' uses a pretend screen.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -578,7 +666,11 @@
    ]
   },
   {
-   "name": "stop_mirroring",
+   "name": "screen_stop",
+   "aliases": [
+    "stop_mirroring"
+   ],
+   "toolset": "screen",
    "description": "Stop screen mirroring.",
    "inputSchema": {
     "type": "object",
@@ -595,7 +687,11 @@
    ]
   },
   {
-   "name": "mirroring_status",
+   "name": "screen_status",
+   "aliases": [
+    "mirroring_status"
+   ],
+   "toolset": "screen",
    "description": "Mirroring state, the screen's width and height in pixels, and rotation (degrees the phone is turned).",
    "inputSchema": {
     "type": "object",
@@ -611,8 +707,12 @@
    ]
   },
   {
-   "name": "screenshot",
-   "description": "See the iPhone's screen now (a PNG in the phone's native, portrait orientation). Positions for tap and the others are fractions of it: x = pixel x / width, y = pixel y / height.",
+   "name": "screen_screenshot",
+   "aliases": [
+    "screenshot"
+   ],
+   "toolset": "screen",
+   "description": "See the iPhone's screen now (a PNG in the phone's native, portrait orientation). Positions for screen_tap and the others are fractions of it: x = pixel x / width, y = pixel y / height.",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -627,7 +727,11 @@
    ]
   },
   {
-   "name": "tap",
+   "name": "screen_tap",
+   "aliases": [
+    "tap"
+   ],
+   "toolset": "screen",
    "description": "Tap a point. x and y are fractions of the screenshot (0,0 top left; 1,1 bottom right).",
    "inputSchema": {
     "type": "object",
@@ -660,7 +764,11 @@
    ]
   },
   {
-   "name": "long_press",
+   "name": "screen_long_press",
+   "aliases": [
+    "long_press"
+   ],
+   "toolset": "screen",
    "description": "Touch and hold a point (context menus, moving icons). ms defaults to 800.",
    "inputSchema": {
     "type": "object",
@@ -698,7 +806,11 @@
    ]
   },
   {
-   "name": "swipe",
+   "name": "screen_swipe",
+   "aliases": [
+    "swipe"
+   ],
+   "toolset": "screen",
    "description": "Drag a finger from (x1,y1) to (x2,y2) in ms milliseconds (default 300). To scroll down a list, swipe upwards.",
    "inputSchema": {
     "type": "object",
@@ -748,7 +860,11 @@
    ]
   },
   {
-   "name": "gesture",
+   "name": "screen_gesture",
+   "aliases": [
+    "gesture"
+   ],
+   "toolset": "screen",
    "description": "A system gesture: home (Home Screen), app_switcher, control_centre, notification_centre or back (swipe in from the left edge).",
    "inputSchema": {
     "type": "object",
@@ -780,7 +896,11 @@
    ]
   },
   {
-   "name": "press_button",
+   "name": "screen_button",
+   "aliases": [
+    "press_button"
+   ],
+   "toolset": "screen",
    "description": "Press a hardware button: home, lock, volume-up, volume-down, mute or siri (held for Siri).",
    "inputSchema": {
     "type": "object",
@@ -813,7 +933,11 @@
    ]
   },
   {
-   "name": "type_text",
+   "name": "screen_type",
+   "aliases": [
+    "type_text"
+   ],
+   "toolset": "screen",
    "description": "Type text into the focused field (tap it first). US keyboard layout; up to 2000 characters; accents and emoji are skipped.",
    "inputSchema": {
     "type": "object",
@@ -839,7 +963,11 @@
    ]
   },
   {
-   "name": "press_key",
+   "name": "screen_key",
+   "aliases": [
+    "press_key"
+   ],
+   "toolset": "screen",
    "description": "Press one key by its HID usage, optionally with command (the ⌘ key): 40 Return, 41 Escape, 42 Backspace, 43 Tab, 44 Space, 79-82 arrows (right, left, down, up), 4-29 the letters a-z (4 = a, so command + 4 is Select All, 6 Copy, 25 Paste).",
    "inputSchema": {
     "type": "object",
@@ -869,7 +997,11 @@
    ]
   },
   {
-   "name": "refresh_mirroring",
+   "name": "screen_refresh",
+   "aliases": [
+    "refresh_mirroring"
+   ],
+   "toolset": "screen",
    "description": "Restart the picture if screenshots look frozen.",
    "inputSchema": {
     "type": "object",
@@ -888,7 +1020,11 @@
    ]
   },
   {
-   "name": "phone_performance",
+   "name": "device_performance",
+   "aliases": [
+    "phone_performance"
+   ],
+   "toolset": "device",
    "description": "The iPhone's CPU (% of all cores), memory in use and total (bytes), GPU (%), its frame rate, battery level, charging and battery temperature (°C), while mirroring. Null until measured: the first call starts measuring, so ask again after a few seconds.",
    "inputSchema": {
     "type": "object",
@@ -905,6 +1041,7 @@
   },
   {
    "name": "wait",
+   "toolset": "core",
    "description": "Wait ms milliseconds (up to 10000), for example for an app to open before the next screenshot.",
    "inputSchema": {
     "type": "object",
