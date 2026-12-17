@@ -96,10 +96,10 @@ def test_standalone_only_tools_are_left_out(rpc, monkeypatch):
 
 def test_apps_and_clipboard_are_standalone_only(rpc):
     listed = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
-    assert not listed & {"apps_list", "apps_launch", "apps_terminate", "device_clipboard_read", "device_clipboard_write"}
+    assert not listed & {"apps_list", "apps_launch", "apps_terminate", "device_clipboard_read", "device_clipboard_write", "device_doctor"}
     assert call(rpc, "apps_list")["isError"]
     c = rpc.client
-    for method, path in [("get", "/api/apps"), ("post", "/api/apps/launch"), ("post", "/api/apps/terminate"), ("get", "/api/clipboard"), ("post", "/api/clipboard")]:
+    for method, path in [("get", "/api/doctor"), ("get", "/api/apps"), ("post", "/api/apps/launch"), ("post", "/api/apps/terminate"), ("get", "/api/clipboard"), ("post", "/api/clipboard")]:
         r = getattr(c, method)(path)
         assert r.status_code == 501 and "standalone" in r.json()["detail"], path
     sets = {t["id"] for t in c.get("/api/mcp/setup").json()["toolsets"]}

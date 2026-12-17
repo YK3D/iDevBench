@@ -65,6 +65,26 @@
    ]
   },
   {
+   "name": "device_doctor",
+   "toolset": "core",
+   "editions": [
+    "standalone"
+   ],
+   "description": "Check the iPhone's setup step by step (Apple's device service, the phone found, trusted, iOS version, Developer Mode, developer image, developer services, screen control). Each failed check has user_action (tell the user) and sometimes agent_action (a tool that fixes it). Use it when something fails and the error isn't clear.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "call": [
+    [
+     "GET",
+     "/api/doctor"
+    ]
+   ]
+  },
+  {
    "name": "device_list",
    "aliases": [
     "list_devices"
@@ -941,7 +961,7 @@
     "type_text"
    ],
    "toolset": "screen",
-   "description": "Type text into the focused field (tap it first). US keyboard layout; up to 2000 characters; accents and emoji are skipped.",
+   "description": "Type text into the focused field (tap it first); up to 2000 characters. The standalone app pastes text with accents, emoji or other scripts through the iPhone's clipboard and then puts the clipboard back (a note says when it couldn't); the browser edition types the US keyboard layout only and skips those characters.",
    "inputSchema": {
     "type": "object",
     "properties": {

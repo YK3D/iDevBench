@@ -78,6 +78,8 @@ const SERVICE_KINDS: [&str; 6] = ["public.utf8-plain-text", "public.plain-text",
 const IMAGE_KINDS: [&str; 3] = ["public.png", "public.jpeg", "public.tiff"];
 
 pub enum Job {
+    /// Opens the tunnel if needed: whether the developer services answer.
+    Ping(Reply<()>),
     Screenshot(Reply<Vec<u8>>),
     Apps { all: bool, reply: Reply<Vec<App>> },
     Launch { app: String, arguments: Vec<String>, environment: BTreeMap<String, String>, restart: bool, reply: Reply<(String, u32)> },
@@ -89,6 +91,7 @@ pub enum Job {
 impl Job {
     fn fail(self, e: String) {
         match self {
+            Job::Ping(r) => drop(r.send(Err(e))),
             Job::Screenshot(r) => drop(r.send(Err(e))),
             Job::Apps { reply, .. } => drop(reply.send(Err(e))),
             Job::Launch { reply, .. } => drop(reply.send(Err(e))),
@@ -128,6 +131,10 @@ impl Services {
             .await
             .map_err(|_| "The iPhone did not answer.".to_string())?
             .map_err(|_| "The connection to the iPhone ended. Try again.".to_string())?
+    }
+
+    pub async fn ping(&self, udid: Option<String>) -> Result<(), String> {
+        self.call(udid, Job::Ping).await
     }
 
     pub async fn screenshot(&self, udid: Option<String>) -> Result<Vec<u8>, String> {
@@ -234,6 +241,7 @@ impl Conn {
             !reset
         }
         match job {
+            Job::Ping(r) => answer(r, Ok(())),
             Job::Screenshot(r) => {
                 let shot = self.screenshot().await;
                 answer(r, shot)

@@ -174,6 +174,7 @@ pub fn router(app: App) -> Router {
         // Recordings can be long; they come from the app's own page.
         .route("/api/screen/save", post(screen_save).layer(DefaultBodyLimit::max(2 << 30)))
         .route("/api/screen/perf", get(screen_perf))
+        .route("/api/doctor", get(doctor))
         .route("/api/apps", get(apps_list))
         .route("/api/apps/launch", post(apps_launch))
         .route("/api/apps/terminate", post(apps_terminate))
@@ -243,8 +244,10 @@ async fn screen_stop(State(app): State<App>) -> R {
 
 async fn screen_input(State(app): State<App>, Json(b): Json<Value>) -> R {
     let input = crate::screen::parse_input(&b).map_err(bad)?;
-    app.screen.input(input).await.map_err(dev)?;
-    Ok(Json(json!({"ok": true})))
+    Ok(Json(match app.screen.input(input).await.map_err(dev)? {
+        Some(note) => json!({"ok": true, "note": note}),
+        None => json!({"ok": true}),
+    }))
 }
 
 /// Takes the picture through the mirroring session when one runs, else through the phone's
@@ -271,6 +274,17 @@ async fn phone(app: &App) -> (bool, Option<String>) {
     };
     let s = app.screen.status();
     (kind == DriverKind::Mock || (s.simulated && s.state == "on"), udid)
+}
+
+/// Setup checks for the iPhone, each with what to do when it fails.
+async fn doctor(State(app): State<App>) -> R {
+    let (simulated, udid) = phone(&app).await;
+    let checks = if simulated {
+        crate::device::doctor::simulated()
+    } else {
+        crate::device::doctor::run(udid.as_deref(), &app.services, app.screen.status().state == "on").await
+    };
+    Ok(Json(json!({"ok": crate::device::doctor::healthy(&checks), "checks": checks})))
 }
 
 #[derive(Deserialize, Default)]
@@ -944,7 +958,7 @@ async fn status(State(app): State<App>) -> R {
         "feature_test": FEATURE_TEST.get(),
         "driver": d.kind.key(),
         "drivers": [{"key": "pmd3", "label": "Direct", "live": true}, {"key": "mock", "label": "Simulator (no iPhone)", "live": true}],
-        "features": {"cli_driver": false, "tunnel_helper": false, "multi_device": true, "wifi": true},
+        "features": {"cli_driver": false, "tunnel_helper": false, "multi_device": true, "wifi": true, "phone_clipboard": true},
         "device": d.info(),
         "live": true,
         "player": app.player.status(),
@@ -2002,6 +2016,8 @@ mod tests {
         assert_eq!(closed["structuredContent"]["was_running"], true);
         assert_eq!(call("apps_terminate", json!({"app": "Settings"})).await["structuredContent"]["was_running"], false);
 
+        let doctor = call("device_doctor", json!({})).await;
+        assert_eq!((doctor["structuredContent"]["ok"].as_bool(), doctor["structuredContent"]["checks"].as_array().map(Vec::len)), (Some(true), Some(8)), "{doctor}");
         assert_eq!(call("device_clipboard_read", json!({})).await["structuredContent"]["kind"], "empty");
         ok(&call("device_clipboard_write", json!({"text": "héllo 👋"})).await);
         let clip = call("device_clipboard_read", json!({})).await;

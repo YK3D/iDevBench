@@ -59,7 +59,7 @@ fn addr() -> UsbmuxdAddr {
     UsbmuxdAddr::from_env_var().unwrap_or_else(|_| UsbmuxdAddr::default())
 }
 
-async fn usbmux() -> Result<UsbmuxdConnection, String> {
+pub(crate) async fn usbmux() -> Result<UsbmuxdConnection, String> {
     addr().connect(1).await.map_err(|e| friendly(&e))
 }
 

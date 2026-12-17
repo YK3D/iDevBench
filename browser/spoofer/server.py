@@ -316,7 +316,7 @@ async def status():
         "version": __version__,
         "app": "browser",
         "feature_test": None,
-        "features": {"cli_driver": True, "tunnel_helper": True, "multi_device": True, "wifi": True},
+        "features": {"cli_driver": True, "tunnel_helper": True, "multi_device": True, "wifi": True, "phone_clipboard": False},
         "driver": s.driver_key,
         "drivers": [{"key": k, "label": v.label, "live": v.live} for k, v in s.drivers.items()],
         "device": d.info.to_dict() if d.info else None,
@@ -1030,6 +1030,7 @@ async def screen_perf():
 STANDALONE_ONLY = "Not available in the browser edition; use the standalone app (iDevBench.exe)."
 
 
+@app.api_route("/api/doctor", methods=["GET"])
 @app.api_route("/api/apps", methods=["GET"])
 @app.api_route("/api/apps/{rest:path}", methods=["GET", "POST"])
 @app.api_route("/api/clipboard", methods=["GET", "POST"])

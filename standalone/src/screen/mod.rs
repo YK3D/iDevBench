@@ -200,8 +200,12 @@ pub enum Out {
     Text(Arc<String>),
 }
 
+/// What an input did: `Ok(Some(note))` when it worked with something worth telling (typing
+/// that went through the clipboard and couldn't put it back).
+pub type Done = Result<Option<String>, String>;
+
 enum Cmd {
-    Input(Input, oneshot::Sender<Result<(), String>>),
+    Input(Input, oneshot::Sender<Done>),
     Screenshot(oneshot::Sender<Result<Vec<u8>, String>>),
     /// Start measuring the phone's CPU, memory, GPU and battery (on the first request for them).
     StartPerf,
@@ -347,7 +351,7 @@ impl Screen {
         self.inner.lock().unwrap().cmd.clone().ok_or_else(|| "Screen mirroring is not running. Start it first.".into())
     }
 
-    pub async fn input(&self, input: Input) -> Result<(), String> {
+    pub async fn input(&self, input: Input) -> Done {
         let (tx, rx) = oneshot::channel();
         self.command()?.send(Cmd::Input(input, tx)).map_err(|_| "Screen mirroring stopped.".to_string())?;
         tokio::time::timeout(Duration::from_secs(30), rx)
@@ -411,7 +415,7 @@ async fn simulator(m: Arc<Screen>, session: u64, mut rx: mpsc::UnboundedReceiver
                 if g.session == session && g.sim_inputs.len() < 1000 {
                     g.sim_inputs.push(i);
                 }
-                let _ = r.send(Ok(()));
+                let _ = r.send(Ok(None));
             }
             Cmd::Screenshot(r) => {
                 let _ = r.send(Err("The simulator has no screen to capture.".into()));

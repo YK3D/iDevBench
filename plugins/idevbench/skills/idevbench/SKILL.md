@@ -27,7 +27,7 @@ Positions are fractions of the screenshot: `x = pixel x / width`, `y = pixel y /
 | Press a button, link, field or cell | `screen_tap` |
 | Scroll down | `screen_swipe` from `y: 0.75` to `y: 0.3` (the finger moves up); up is the reverse |
 | Context menu, move icons | `screen_long_press` |
-| Type | `screen_tap` the field, check the keyboard is up, then `screen_type` (US layout; accents and emoji are skipped) |
+| Type | `screen_tap` the field, check the keyboard is up, then `screen_type` (accents and emoji work in the standalone app; read any `note` in the answer) |
 | Submit | `screen_key` usage 40 (Return) |
 | Select all / copy / paste | `screen_key` usage 4 / 6 / 25 with `command: true` |
 | Home Screen, app switcher, Control Centre, notifications, back | `screen_gesture` |
@@ -35,6 +35,7 @@ Positions are fractions of the screenshot: `x = pixel x / width`, `y = pixel y /
 | Put text on the clipboard, or read it | `device_clipboard_write` / `device_clipboard_read`, when you have them |
 | Volume, lock, Siri | `screen_button` |
 | How hard the phone works | `device_performance` (ask twice; the first call starts measuring) |
+| Something fails and the error isn't clear | `device_doctor`, when you have it: relay each `user_action` to the user, use an `agent_action` tool yourself |
 
 ## The passcode
 

@@ -1,5 +1,6 @@
 //! Ways this app can move a device's location: a real iPhone (idevice) or a simulator.
 
+pub mod doctor;
 pub mod idev;
 pub mod mirror;
 pub mod mock;

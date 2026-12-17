@@ -217,13 +217,22 @@ async fn stream(
     }
     // Input runs on its own task, in order: a held button (Siri: 1 s), a swipe or typing must
     // not stop the picture from being received meanwhile.
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<(Input, oneshot::Sender<Result<(), String>>)>();
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<(Input, oneshot::Sender<super::Done>)>();
     let mi = m.clone();
+    // Text the US keyboard can't type (accents, emoji, other scripts) is pasted through the clipboard.
+    let clipboard = hs.services.get(PASTEBOARD).map(|s| (adapter.clone(), s.port));
     tasks.push(tokio::task::spawn_local(async move {
         let (mut hid, mut indigo) = (hid, indigo);
         while let Some((i, r)) = input_rx.recv().await {
             let rotation = mi.status().rotation;
-            let _ = r.send(apply(i, hid.as_mut(), indigo.as_mut(), rotation).await);
+            let done = match (i, &clipboard, indigo.as_mut()) {
+                (Input::Text(t), Some((adapter, port)), Some(indigo)) if needs_paste(&t) => paste_text(indigo, adapter, *port, &t).await,
+                (Input::Text(t), None, Some(_)) if needs_paste(&t) => apply(Input::Text(t), hid.as_mut(), indigo.as_mut(), rotation)
+                    .await
+                    .map(|_| Some("This iPhone's clipboard service isn't available, so accents, emoji and other characters the US keyboard lacks were skipped.".to_string())),
+                (i, _, _) => apply(i, hid.as_mut(), indigo.as_mut(), rotation).await.map(|_| None),
+            };
+            let _ = r.send(done);
         }
     }));
 
@@ -306,8 +315,8 @@ async fn stream(
             }
             cmd = rx.recv() => match cmd {
                 None => break Ok(Ended::Stopped),
-                Some(Cmd::Input(Input::KeyFrame, r)) => { want_key = true; let _ = r.send(Ok(())); }
-                Some(Cmd::Input(Input::Refresh, r)) => { let _ = r.send(Ok(())); break Ok(Ended::Restart { auto: false }); }
+                Some(Cmd::Input(Input::KeyFrame, r)) => { want_key = true; let _ = r.send(Ok(None)); }
+                Some(Cmd::Input(Input::Refresh, r)) => { let _ = r.send(Ok(None)); break Ok(Ended::Restart { auto: false }); }
                 Some(Cmd::Input(i, r)) => {
                     let _ = input_tx.send((i, r));
                 }
@@ -342,6 +351,40 @@ async fn key(indigo: &mut Indigo, usage: u64, shift: bool) -> Result<(), idevice
     // Keystrokes sent back to back get merged.
     tokio::time::sleep(Duration::from_millis(12)).await;
     Ok(())
+}
+
+const PASTEBOARD: &str = "com.apple.coredevice.pasteboardservice";
+
+/// Whether the text has characters the US keyboard layout can't type.
+fn needs_paste(text: &str) -> bool {
+    text.chars().any(|c| super::char_usage(c).is_none())
+}
+
+/// Types `text` by putting it on the phone's clipboard and pressing ⌘V, then puts back what the
+/// clipboard held, if it still holds the pasted text (as iphone-cli does, MIT). Items copied in an
+/// app can't be read from here, so they can't be put back; the answer says so.
+async fn paste_text(indigo: &mut Indigo, adapter: &idevice::tcp::handle::AdapterHandle, port: u16, text: &str) -> super::Done {
+    use crate::device::services::{peek, restore_clip, set_clip, Clip};
+    const COMMAND: u64 = 0xE3;
+    const V: u64 = 0x19;
+    let before = peek(adapter, port).await;
+    set_clip(adapter, port, &Clip::Text(text.to_string())).await?;
+    let mut sent = Ok(());
+    for (k, state) in [(COMMAND, ButtonState::Down), (V, ButtonState::Down), (V, ButtonState::Up), (COMMAND, ButtonState::Up)] {
+        sent = sent.and(indigo.send_keyboard(k, state).await);
+    }
+    let restored = restore_clip(adapter, port, &before, text).await;
+    if let Err(e) = sent {
+        return Err(format!("{} The text may have been typed or not: look before sending it again.", idev::friendly(&e)));
+    }
+    Ok(match (restored, &before) {
+        (true, _) => None,
+        (false, Clip::AppContent | Clip::Unknown) => Some(
+            "Typed by pasting. The clipboard held something copied in an app, which can't be read from here, so it could not be put back; the typed text was removed from it."
+                .into(),
+        ),
+        (false, _) => Some("Typed by pasting. The clipboard could not be put back as it was (it may have changed meanwhile).".into()),
+    })
 }
 
 /// A point on the upright picture (fractions) -> the phone's native touch coordinates.
@@ -586,6 +629,14 @@ async fn screenshot(adapter: &mut idevice::tcp::handle::AdapterHandle, hs: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pastes_only_what_the_keyboard_cant_type() {
+        assert!(!needs_paste("Hello, world! 123 ~_+{}\n"));
+        assert!(needs_paste("café"));
+        assert!(needs_paste("hi 👋"));
+        assert!(needs_paste("こんにちは"));
+    }
 
     #[test]
     fn sequence_numbers_extend_across_wraps() {

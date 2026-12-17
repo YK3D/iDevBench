@@ -3247,6 +3247,8 @@ function applyFeatures(f) {
   if (!f) return;
   if (f.cli_driver === false) { const o = $("driver").querySelector('option[value="cli"]'); if (o) o.remove(); }
   if (f.tunnel_helper === false) { const b = $("btn-tunneld"); if (b) b.closest(".tool").remove(); }
+  if (f.phone_clipboard !== true) $("btn-mirror-copy").remove();
+  mirror.clipboard = f.phone_clipboard === true;
 }
 
 // ------------------------------------------------------------------ status polling
@@ -3702,12 +3704,71 @@ mc.addEventListener("blur", () => { mc.classList.remove("typing"); });
 for (const type of ["keydown", "keyup"]) {
   mc.addEventListener(type, (e) => {
     if (e.key === "Escape") { mc.blur(); return; } // never trap the keyboard in the picture
+    // Ctrl+V pastes this computer's clipboard: the V is held back so the browser fires "paste" (below).
+    if (mirror.clipboard && e.code === "KeyV" && (type === "keydown" ? e.ctrlKey || e.metaKey : mirror.vHeld)) {
+      e.stopPropagation();
+      if (type === "keyup") { e.preventDefault(); mirror.vHeld = false; return; }
+      if (e.repeat) { e.preventDefault(); return; }
+      mirror.vHeld = true;
+      // If no paste event comes (an empty clipboard), the iPhone pastes its own clipboard.
+      clearTimeout(mirror.pasteTimer);
+      mirror.pasteTimer = setTimeout(() => mirrorSend({ t: "key", usage: 25, command: true }), 400);
+      return;
+    }
     const usage = HID_KEYS[e.code];
     e.preventDefault();
     e.stopPropagation();
     if (usage && !(type === "keydown" && e.repeat)) mirrorSend({ t: "key", usage, down: type === "keydown" });
   });
 }
+
+// ---- the clipboard, between this computer and the iPhone (standalone app)
+const asDataUrl = (blob) => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result);
+  r.onerror = () => fail(r.error);
+  r.readAsDataURL(blob);
+});
+mc.addEventListener("paste", guard(async (e) => {
+  e.preventDefault();
+  clearTimeout(mirror.pasteTimer);
+  const d = e.clipboardData;
+  const picture = [...(d ? d.files : [])].find((f) => f.type === "image/png" || f.type === "image/jpeg");
+  const text = d ? d.getData("text/plain") : "";
+  if (picture) await api("/api/clipboard", { body: { image: await asDataUrl(picture) } });
+  else if (text) await api("/api/clipboard", { body: { text } });
+  mirrorSend({ t: "key", usage: 25, command: true }); // ⌘V on the iPhone
+}));
+// The browser only puts PNG pictures on the clipboard.
+async function asPng(blob) {
+  if (blob.type === "image/png") return blob;
+  const img = await createImageBitmap(blob);
+  const c = document.createElement("canvas");
+  [c.width, c.height] = [img.width, img.height];
+  c.getContext("2d").drawImage(img, 0, 0);
+  return new Promise((ok) => c.toBlob(ok, "image/png"));
+}
+$("btn-mirror-copy").onclick = guard(async () => {
+  const r = await fetch("/api/clipboard?image=1");
+  const type = r.headers.get("content-type") || "";
+  if (r.ok && type.startsWith("image/")) {
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": await asPng(await r.blob()) })]);
+    toast("Copied the iPhone's picture.");
+    return;
+  }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(errorText(data, r.status));
+  if (data.kind === "text") {
+    await navigator.clipboard.writeText(data.text);
+    toast("Copied the iPhone's text.");
+  } else if (data.kind === "app_content") {
+    toast("The iPhone's clipboard holds something copied in an app (such as formatted text), which can't be read from a computer.");
+  } else if (data.kind === "image") {
+    toast("The iPhone's clipboard holds a kind of picture that can't be copied here.");
+  } else {
+    toast(data.kind === "empty" ? "The iPhone's clipboard is empty." : "Could not read the iPhone's clipboard.");
+  }
+});
 
 // ---- screenshots and recordings: saved by the app to the folder chosen in Settings › Mirroring
 const stamp = () => new Date().toISOString().slice(0, 23).replace(/[-:]/g, "").replace("T", "-").replace(".", "");

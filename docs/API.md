@@ -56,7 +56,7 @@ The picture always arrives in that native orientation. When the phone is turned,
 | Touch and hold (`ms` 100–5000, default 800) | `{"t": "long_press", "x": 0.5, "y": 0.5}` |
 | System gesture, drawn the right way up for how the phone is turned | `{"t": "gesture", "name": "app_switcher"}`: `home`, `app_switcher`, `control_centre`, `notification_centre`, `back` |
 | Hardware button | `{"t": "button", "name": "home"}`: `home`, `lock`, `volume-up`, `volume-down`, `mute`, `siri` |
-| Type text (US keyboard layout, up to 2000 characters) | `{"t": "text", "text": "Hello"}` |
+| Type text (up to 2000 characters). US-keyboard characters are typed key by key; in the standalone app, text with accents, emoji or other scripts is pasted through the phone's clipboard, which is put back afterwards (the answer has a `note` when it couldn't be). The browser edition skips those characters | `{"t": "text", "text": "Hello"}` |
 | One key down or up ([HID keyboard usage](https://usb.org/sites/default/files/hut1_5.pdf), page 7) | `{"t": "key", "usage": 40, "down": true}` (40 is Return) |
 | A key pressed and released, optionally with ⌘ | `{"t": "key", "usage": 4, "command": true}` (⌘A) |
 | Ask for a fresh full frame | `{"t": "keyframe"}` |
@@ -109,7 +109,7 @@ with connect("ws://127.0.0.1:8766/api/screen/ws") as ws:
             print("frame", "key" if msg[1] else "delta", len(msg) - 10, "bytes")
 ```
 
-## Apps and the clipboard (standalone app)
+## Apps, the clipboard and setup checks (standalone app)
 
 These need iOS 17 or newer and no mirroring. The browser edition answers `501`.
 
@@ -120,6 +120,7 @@ These need iOS 17 or newer and no mirroring. The browser edition answers `501`.
 | `POST /api/apps/terminate` | `{"app": "com.apple.Preferences"}` | Force quits it; answers `{"bundle_id", "was_running", "pids"}` |
 | `GET /api/clipboard` | | `{"kind": "text", "text"}`, `{"kind": "image", "type", "bytes", "data"}` (base64), `{"kind": "empty"}`, or `{"kind": "app_content"}` for something copied in an app (rich text and the like), which is left unread because reading it from a computer can stall the phone's clipboard for about a minute. With `?image=1` a PNG or JPEG comes back as the picture itself |
 | `POST /api/clipboard` | `{"text": "..."}` or `{"image": "<base64 PNG or JPEG>"}` | Replaces what the clipboard holds |
+| `GET /api/doctor` | | Setup checks in order: `apple_device_service`, `iphone_found`, `trusted`, `ios_version`, `developer_mode`, `developer_image`, `developer_services`, `screen_control`. Each has `status` (`ok`, `warn`, `fail`, `skipped`), `detail`, and when it fails `user_action` (what the user does) and sometimes `agent_action` (a tool that fixes it). Only reads: it doesn't pair, mount or change anything |
 
 ## AI agents (MCP)
 
@@ -127,7 +128,7 @@ iDevBench is a [Model Context Protocol](https://modelcontextprotocol.io) server:
 
 | Group | Tools |
 |---|---|
-| Always there | `guide` (teaches the agent how to work with the phone; no skill files to install), `device_status`, `wait` |
+| Always there | `guide` (teaches the agent how to work with the phone; no skill files to install), `device_status`, `device_doctor`\*, `wait` |
 | `device` | `device_list`, `device_connect`, `device_disconnect`, `device_mount_image`, `device_reveal_developer_mode`, `device_performance`, `device_clipboard_read`\*, `device_clipboard_write`\* |
 | `location` | `location_search`, `location_parse_link`, `location_set`, `location_clear`, `location_drive_route`, `location_play_track`, `location_playback`, `location_seek`, `location_playback_options`, `location_joystick`, `location_favourites` |
 | `screen` | `screen_start`, `screen_stop`, `screen_status`, `screen_screenshot`, `screen_tap`, `screen_long_press`, `screen_swipe`, `screen_gesture`, `screen_button`, `screen_type`, `screen_key`, `screen_refresh` |
