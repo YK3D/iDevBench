@@ -26,8 +26,14 @@ Test builds from the `dev` branch are marked as pre-releases.
 - Fixed: connecting a locked iPhone could end with "Could not mount the Developer Disk Image". The app now asks you to unlock it instead of trying.
 - Fixed: text with accents or emoji typed by an AI agent did not arrive. Pasting now goes through a keyboard the app attaches to the iPhone for a moment (Ctrl+V in the Mirroring section too), and the agent is told to check that the text arrived.
 - Fixed: an AI agent tapping a button by name with mirroring off was told the button wasn't found; it is now told that mirroring is needed. On the Lock Screen it is told the iPhone is locked.
-- Fixed: the Mirroring section could show a slightly wrong screen size (1184×2576 instead of 1170×2532).
-- The Claude Code plugin is now version 1.1.0, with the tools' new names. Update it if your agent still uses the old ones.
+- Fixed: the Mirroring section and AI agents could be given a wrong screen size; it is now the iPhone's own (1170×2532 on an iPhone 13 Pro).
+- Fixed: on iOS 27, listing and opening apps always timed out. Apps are now listed the way iOS 27 offers them, an app named by its bundle id opens without listing them first, and a slow answer no longer interrupts screen reading.
+- Fixed: reading the screen could stop working on every screen until the iPhone was replugged. When the iPhone's screen reader stops answering, the app now restarts it by itself (at most every 2 minutes), and the message no longer asks to unlock an iPhone that is unlocked.
+- Fixed: an AI agent waiting for something to appear got an error when one look at the screen failed; it now keeps looking until its time is up.
+- Fixed: the Home gesture did nothing inside apps; it now presses the Home button.
+- An AI agent is told when a screen is mostly a web page or drawing that the screen reading can't describe, so it takes a screenshot instead. An empty clipboard now reads as empty.
+- The setup check now says whether the iPhone is locked, and tries listing apps and reading the screen.
+- The Claude Code plugin is now version 1.2.0, with the tools' new names and the latest advice for agents. Update it if your agent still uses the old names.
 - Fixed: the default map stayed blank while OpenFreeMap serves its backup map.
 - Fixed: when you started moving with the joystick, the position on the map could stay still for up to 2 seconds.
 - Fixed: in the Mirroring section, a hidden side menu could not be shown again. The phone shown before the picture arrives is now in shades of grey, with its side buttons where an iPhone has them.

@@ -768,11 +768,10 @@ fn chosen_display(info: &plist::Value) -> Option<&plist::Value> {
         .or_else(|| displays.first())
 }
 
-/// The screen's size in pixels from a `getdisplayinfo` answer: the display's `bounds` (points,
-/// `[[x, y], [w, h]]`) times its `pointScale`.
+/// The screen's size in pixels from a `getdisplayinfo` answer: the display's `bounds`
+/// (`[[x, y], [w, h]]`, already in pixels; `pointScale` divides them into points).
 fn display_size(info: &plist::Value) -> Option<(u32, u32)> {
     let d = chosen_display(info)?.as_dictionary()?;
-    let scale = num(d.get("pointScale"))?;
     let bounds = d.get("bounds")?.as_array()?;
     let (w, h) = match bounds.as_slice() {
         [_, size] => {
@@ -782,8 +781,7 @@ fn display_size(info: &plist::Value) -> Option<(u32, u32)> {
         [_, _, w, h] => (num(Some(w))?, num(Some(h))?),
         _ => return None,
     };
-    let px = |v: f64| (v * scale).round();
-    let (w, h) = (px(w), px(h));
+    let (w, h) = (w.round(), h.round());
     (w >= 1.0 && h >= 1.0 && w < 100_000.0 && h < 100_000.0).then_some((w as u32, h as u32))
 }
 
@@ -875,18 +873,20 @@ mod tests {
         };
         let info = d(&[(
             "displays",
-            plist::Value::Array(vec![display(false, 100.0, 100.0, plist::Value::Real(1.0)), display(true, 390.0, 844.0, plist::Value::Integer(3.into()))]),
+            plist::Value::Array(vec![display(false, 100.0, 100.0, plist::Value::Real(1.0)), display(true, 1170.0, 2532.0, plist::Value::Integer(3.into()))]),
         )]);
+        // `bounds` are pixels already (an iPhone 13 Pro read 3510×7596 when they were scaled again).
         assert_eq!(display_size(&info), Some((1170, 2532)));
         let flat = d(&[(
             "displays",
             plist::Value::Array(vec![d(&[
-                ("bounds", plist::Value::Array([0.0, 0.0, 393.0, 852.0].into_iter().map(plist::Value::Real).collect())),
+                ("bounds", plist::Value::Array([0.0, 0.0, 1179.0, 2556.0].into_iter().map(plist::Value::Real).collect())),
                 ("pointScale", plist::Value::Real(3.0)),
             ])]),
         )]);
         assert_eq!(display_size(&flat), Some((1179, 2556)));
         assert_eq!(display_size(&d(&[("displays", plist::Value::Array(vec![d(&[("pointScale", plist::Value::Real(3.0))])]))])), None);
+        assert_eq!(display_size(&d(&[("displays", plist::Value::Array(vec![display(true, 0.0, 0.0, plist::Value::Real(3.0))]))])), None);
         assert_eq!(display_size(&plist::Value::Boolean(true)), None);
     }
 

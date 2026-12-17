@@ -752,13 +752,23 @@ async fn ui_wait_for(State(app): State<App>, Json(b): Json<Value>) -> R {
     let opts: UiWaitIn = serde_json::from_value(b.clone()).map_err(|e| bad(e.to_string()))?;
     let limit = std::time::Duration::from_millis(opts.timeout_ms.unwrap_or(10_000).clamp(500, 30_000));
     let started = std::time::Instant::now();
+    let mut last_error: Option<String> = None;
     loop {
-        let (screen, rotation, simulated) = ui_screen(&app, true, sel.needs_identifier(), false).await?;
-        let found = sel.find(&screen);
-        if found.is_empty() == opts.gone {
+        // A reading that fails (the phone busy, an app still loading) counts as "not yet".
+        let read = ui_screen(&app, true, sel.needs_identifier(), false).await;
+        let met = match &read {
+            Ok((screen, _, _)) => sel.find(screen).is_empty() == opts.gone,
+            Err(e) => {
+                last_error = Some(e.1.clone());
+                false
+            }
+        };
+        if met {
+            let (screen, rotation, _) = read.as_ref().ok().unwrap();
+            let found = sel.find(screen);
             let mut out = json!({"met": true, "waited_ms": started.elapsed().as_millis() as u64});
             if let Some(el) = found.first() {
-                out["element"] = crate::ui::element_json(&screen, el, rotation);
+                out["element"] = crate::ui::element_json(screen, el, *rotation);
             }
             return Ok(Json(out));
         }
@@ -767,10 +777,16 @@ async fn ui_wait_for(State(app): State<App>, Json(b): Json<Value>) -> R {
         }
         if started.elapsed() >= limit {
             let what = if opts.gone { "is still there" } else { "did not appear" };
-            return Ok(Json(json!({"met": false, "waited_ms": started.elapsed().as_millis() as u64, "note": format!("{} {what} within {} s.", sel.describe(), limit.as_secs())})));
+            let mut note = format!("{} {what} within {} s.", sel.describe(), limit.as_secs_f64());
+            if let Some(e) = &last_error {
+                note.push_str(&format!(" The last reading of the screen failed: {e}"));
+            }
+            return Ok(Json(json!({"met": false, "waited_ms": started.elapsed().as_millis() as u64, "note": note})));
         }
-        if simulated {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        match &read {
+            Ok((_, _, true)) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+            Ok(_) => {}
         }
     }
 }
@@ -851,7 +867,7 @@ async fn clipboard_get(State(app): State<App>, Query(q): Query<ClipQ>) -> Result
     use base64::Engine;
     let (simulated, udid) = phone(&app).await;
     let clip = if simulated {
-        app.sim_phone.clipboard.lock().unwrap().clone().map_or(Clip::Empty, Clip::Text)
+        app.sim_phone.clipboard.lock().unwrap().clone().map_or(Clip::Empty, crate::device::services::text_clip)
     } else {
         app.services.call(udid, Job::ClipboardGet).await.map_err(dev)?
     };
@@ -875,7 +891,7 @@ async fn clipboard_get(State(app): State<App>, Query(q): Query<ClipQ>) -> Result
         }
         Clip::Empty => json!({"kind": "empty"}),
         Clip::AppContent => json!({"kind": "app_content", "note": "Copied in an app (for example rich text). It is left unread: reading it from a computer can stall the iPhone's clipboard."}),
-        Clip::Unknown => json!({"kind": "unknown"}),
+        Clip::Unknown => json!({"kind": "unknown", "note": "The iPhone's clipboard didn't answer in time. Try again."}),
     };
     Ok(Json(v).into_response())
 }
@@ -2600,6 +2616,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn waiting_goes_on_through_failed_readings() {
+        // A real iPhone that can't be read: the wait ends with met false, not with the error.
+        let a = app();
+        let (status, v) = http(&a, "POST", "/api/ui/wait_for", Some(json!({"selector": "General", "timeout_ms": 600})), true).await;
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["met"], false, "{v}");
+        assert!(v["note"].as_str().unwrap().contains("The last reading of the screen failed"), "{v}");
+    }
+
+    #[tokio::test]
     async fn agents_are_logged_can_be_paused_and_wait_for_the_person() {
         let a = app();
         let call = |name: &'static str, args: Value| {
@@ -2698,7 +2724,7 @@ mod tests {
         assert_eq!(call("apps_terminate", json!({"app": "Settings"})).await["structuredContent"]["was_running"], false);
 
         let doctor = call("device_doctor", json!({})).await;
-        assert_eq!((doctor["structuredContent"]["ok"].as_bool(), doctor["structuredContent"]["checks"].as_array().map(Vec::len)), (Some(true), Some(8)), "{doctor}");
+        assert_eq!((doctor["structuredContent"]["ok"].as_bool(), doctor["structuredContent"]["checks"].as_array().map(Vec::len)), (Some(true), Some(11)), "{doctor}");
         assert_eq!(call("device_clipboard_read", json!({})).await["structuredContent"]["kind"], "empty");
         ok(&call("device_clipboard_write", json!({"text": "héllo 👋"})).await);
         let clip = call("device_clipboard_read", json!({})).await;

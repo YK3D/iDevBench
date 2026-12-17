@@ -98,6 +98,7 @@ def test_inputs_and_keys():
     assert mi.parse_input({"t": "touch", "phase": "down", "x": 0.5, "y": 1}) == ("touch", "down", 32768, 65535, None)
     assert mi.parse_input({"t": "touch", "phase": "move", "x": 0, "y": 0, "x2": 1, "y2": 0.5}) == ("touch", "move", 0, 0, (65535, 32768))
     assert mi.parse_input({"t": "gesture", "name": "back"}) == ("gesture", "back")
+    assert mi.parse_input({"t": "gesture", "name": "home"}) == ("button", "home")
     assert mi.parse_input({"t": "long_press", "x": 0, "y": 0}) == ("long_press", 0, 0, 800)
     assert mi.parse_input({"t": "key", "usage": 4, "command": True}) == ("key", 4, None, True)
     assert [mi.upright_to_native(0.25, 0, 0), mi.upright_to_native(0, 0.25, 90), mi.upright_to_native(1, 1, 180),
@@ -150,11 +151,13 @@ def test_reads_the_screen_rotation():
 def test_reads_the_screen_size():
     def display(active, w, h, scale):
         return {"active": active, "bounds": [[0.0, 0.0], [w, h]], "pointScale": scale}
-    info = {"displays": [display(False, 100.0, 100.0, 1.0), display(True, 390.0, 844.0, 3)]}
+    # ``bounds`` are pixels already (an iPhone 13 Pro read 3510×7596 when they were scaled again).
+    info = {"displays": [display(False, 100.0, 100.0, 1.0), display(True, 1170.0, 2532.0, 3)]}
     assert mi.display_size(info) == (1170, 2532)
-    assert mi.display_size({"displays": [{"bounds": [0, 0, 393.0, 852.0], "pointScale": 3.0}]}) == (1179, 2556)
+    assert mi.display_size({"displays": [{"bounds": [0, 0, 1179.0, 2556.0], "pointScale": 3.0}]}) == (1179, 2556)
     assert mi.display_size({"displays": [{"pointScale": 3.0}]}) is None
-    assert mi.display_size({"displays": [{"bounds": [[0, 0], [390, 844]], "pointScale": True}]}) is None
+    assert mi.display_size({"displays": [display(True, 0, 0, 3)]}) is None
+    assert mi.display_size({"displays": [{"bounds": [[0, 0], [True, 844]]}]}) is None
     assert mi.display_size(True) is None
 
 

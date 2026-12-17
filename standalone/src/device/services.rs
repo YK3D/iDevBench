@@ -33,7 +33,7 @@ use idevice::{
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 /// The tunnel closes after this long without requests (the thread stays, ready to reopen it).
@@ -50,6 +50,58 @@ pub const STUCK: &str = "The iPhone's developer services didn't answer in time, 
 const NO_ANSWER: &str = "The iPhone's developer services did not answer, so the connection to them was started over. Try again.";
 const LOCKED: &str = "The iPhone is locked (Lock Screen), so its screen can't be read. Ask the person to unlock it; \
                       don't enter a passcode they haven't given you.";
+
+/// How the phone's screen reader has been answering, across connections (it is the phone's).
+#[derive(Default)]
+struct AxHealth {
+    /// The last reading got no tree.
+    failed_last: bool,
+    restarted_at: Option<std::time::Instant>,
+    /// The last restart was followed by another failed reading.
+    restart_unhelpful: bool,
+}
+
+impl AxHealth {
+    fn read(&mut self, ok: bool, restarted: bool) {
+        self.failed_last = !ok;
+        if ok {
+            self.restart_unhelpful = false;
+        } else if restarted {
+            self.restart_unhelpful = true;
+        }
+    }
+}
+
+static AX_HEALTH: Mutex<AxHealth> = Mutex::new(AxHealth { failed_last: false, restarted_at: None, restart_unhelpful: false });
+/// The phone's screen reader is not ended more often than this.
+const AX_RESTART_GAP: Duration = Duration::from_secs(120);
+
+/// Whether to end the phone's screen reader after a reading that got no tree: only on an
+/// unlocked phone (a locked one answers little, rightly), only when it failed twice in a row or
+/// sent several empty answers (one slow screen is normal), at most every 2 minutes, and not
+/// again when the last restart didn't help. iphone-cli's rule, loosened to also cover silence.
+fn ax_restart_due(locked: Option<bool>, empty: u64, failed_last: bool, since_restart: Option<Duration>, unhelpful: bool) -> bool {
+    locked == Some(false) && (failed_last || empty >= 3) && since_restart.is_none_or(|d| d >= AX_RESTART_GAP) && !unhelpful
+}
+
+/// Why no tree came, and what to do.
+fn no_tree(empty: u64, unparsed: u64, restarted: bool) -> String {
+    if restarted {
+        "The iPhone's screen reader had stopped answering, so it was restarted, and it still didn't describe the screen. \
+         Unplug the iPhone and plug it back in, or use screen_screenshot."
+            .into()
+    } else if unparsed > 0 {
+        "The iPhone's answer about the screen wasn't understood. Try again.".into()
+    } else if empty > 0 {
+        "The iPhone sent no elements for this screen: it has none (games, video, the camera), or the iPhone's screen reader \
+         is stuck. Use screen_screenshot, or try again in a few seconds."
+            .into()
+    } else {
+        "The iPhone did not describe its screen in time. Try again in a few seconds (if it fails again, its screen reader is \
+         restarted), or use screen_screenshot."
+            .into()
+    }
+}
 
 /// Where a job's answer goes. The worker keeps a second handle (`Job::failer`), so it can
 /// answer a job that ran out of time.
@@ -146,14 +198,40 @@ impl Job {
     fn fail(self, e: String) {
         self.failer()(e)
     }
+
+    /// What the job does, for a caller left waiting behind it.
+    fn name(&self) -> &'static str {
+        match self {
+            Job::Ping(_) => "checking the connection",
+            Job::Screenshot(_) => "taking a screenshot",
+            Job::Apps { .. } => "listing the apps",
+            Job::Launch { .. } => "opening an app",
+            Job::Terminate { .. } => "closing an app",
+            Job::ClipboardGet(_) => "reading the clipboard",
+            Job::ClipboardSet(..) => "setting the clipboard",
+            Job::Ui { .. } | Job::UiRaw(_) => "reading the screen",
+        }
+    }
 }
+
+/// The job a worker is running and since when (an idea from iCTRL: say what holds the queue).
+type Busy = Arc<Mutex<Option<(&'static str, Instant)>>>;
 
 struct Worker {
     udid: Option<String>,
     tx: mpsc::UnboundedSender<Job>,
+    busy: Busy,
 }
 
-type Spawn = fn(Option<String>) -> Result<mpsc::UnboundedSender<Job>, String>;
+type Spawn = fn(Option<String>, Busy) -> Result<mpsc::UnboundedSender<Job>, String>;
+
+/// The answer for a caller whose wait ran out, naming the job the worker was busy with.
+fn no_answer(busy: Option<(&'static str, Duration)>) -> String {
+    match busy {
+        Some((what, d)) => format!("{NO_ANSWER} It was still busy with {what} ({} s).", d.as_secs()),
+        None => NO_ANSWER.into(),
+    }
+}
 
 /// The services of the phone the app works with (one worker at a time).
 pub struct Services {
@@ -177,7 +255,8 @@ impl Services {
             let mut w = self.worker.lock().unwrap();
             let usable = w.as_ref().is_some_and(|w| w.udid == udid && !w.tx.is_closed());
             if !usable {
-                *w = Some(Worker { udid: udid.clone(), tx: (self.spawn)(udid.clone())? });
+                let busy = Busy::default();
+                *w = Some(Worker { udid: udid.clone(), tx: (self.spawn)(udid.clone(), busy.clone())?, busy });
             }
             w.as_ref().map(|w| w.tx.clone()).ok_or("The device services could not start.")?
         };
@@ -188,10 +267,11 @@ impl Services {
                 // The worker is stuck (or far behind): the next request gets a new one. The old
                 // thread ends once its jobs are done.
                 let mut w = self.worker.lock().unwrap();
+                let mut busy = None;
                 if w.as_ref().is_some_and(|w| w.tx.same_channel(&sender)) {
-                    *w = None;
+                    busy = w.take().and_then(|w| *w.busy.lock().unwrap()).map(|(what, since)| (what, since.elapsed()));
                 }
-                Err(NO_ANSWER.into())
+                Err(no_answer(busy))
             }
         }
     }
@@ -230,20 +310,20 @@ impl Services {
     }
 }
 
-fn spawn(udid: Option<String>) -> Result<mpsc::UnboundedSender<Job>, String> {
+fn spawn(udid: Option<String>, busy: Busy) -> Result<mpsc::UnboundedSender<Job>, String> {
     let (tx, rx) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("iphone-services".into())
         .spawn(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             // The screen reader runs as a local task beside the requests.
-            Ok(rt) => tokio::task::LocalSet::new().block_on(&rt, worker(udid, rx)),
+            Ok(rt) => tokio::task::LocalSet::new().block_on(&rt, worker(udid, rx, busy)),
             Err(e) => tracing::warn!("device services thread: {e}"),
         })
         .map_err(|e| format!("Could not start the device services thread: {e}"))?;
     Ok(tx)
 }
 
-async fn worker(udid: Option<String>, mut rx: mpsc::UnboundedReceiver<Job>) {
+async fn worker(udid: Option<String>, mut rx: mpsc::UnboundedReceiver<Job>, busy: Busy) {
     let mut conn: Option<Conn> = None;
     loop {
         let job = match tokio::time::timeout(IDLE, rx.recv()).await {
@@ -255,9 +335,11 @@ async fn worker(udid: Option<String>, mut rx: mpsc::UnboundedReceiver<Job>) {
             }
         };
         let fail = job.failer();
+        *busy.lock().unwrap() = Some((job.name(), Instant::now()));
         if !within(JOB_LIMIT, fail, serve(&mut conn, udid.as_deref(), job)).await {
             conn = None; // closing the tunnel ends whatever hung on it
         }
+        *busy.lock().unwrap() = None;
     }
 }
 
@@ -290,16 +372,28 @@ async fn serve(conn: &mut Option<Conn>, udid: Option<&str>, job: Job) {
 struct Fail {
     message: String,
     reset: bool,
+    /// The phone answered with a refusal (not a timeout, a lock or a broken connection).
+    refused: bool,
 }
 
 impl From<IdeviceError> for Fail {
     fn from(e: IdeviceError) -> Self {
-        Fail { message: idev::friendly(&e), reset: true }
+        Fail { message: idev::friendly(&e), reset: true, refused: false }
+    }
+}
+
+impl Fail {
+    /// A refusal to open `bundle`, said so.
+    fn opening(self, bundle: &str) -> Fail {
+        if self.refused {
+            return Fail { message: format!("Could not open {bundle}: {}", self.message), ..self };
+        }
+        self
     }
 }
 
 fn mine(message: impl Into<String>) -> Fail {
-    Fail { message: message.into(), reset: false }
+    Fail { message: message.into(), reset: false, refused: false }
 }
 
 struct Conn {
@@ -308,6 +402,39 @@ struct Conn {
     hs: RsdHandshake,
     /// The connection to the screen-reading service, opened on the first reading.
     ax: Option<AxSub>,
+    /// The installed apps (with hidden ones or not), as last listed.
+    apps: Option<(bool, std::time::Instant, Vec<App>)>,
+}
+
+/// How long a listing of the apps is reused (launching by name needs one).
+const APPS_FOR: Duration = Duration::from_secs(60);
+/// How long one call to the phone's app service may take.
+const APP_CALL: u64 = 30;
+const STREAM_APP_LIST: &str = "com.apple.coredevice.feature.streamapplist";
+
+/// Whether the app service lists apps as a stream: iOS 27 offers it and never answers the plain
+/// list (iphone-cli's finding, github.com/HyunSeob/iphone-cli, MIT).
+fn streams_apps(features: Option<&[String]>) -> bool {
+    features.is_some_and(|f| f.iter().any(|x| x == STREAM_APP_LIST))
+}
+
+/// Whether `s` reads as a bundle id (`com.apple.Preferences`) rather than an app's name.
+fn looks_like_bundle_id(s: &str) -> bool {
+    let s = s.trim();
+    s.contains('.') && !s.starts_with('.') && !s.ends_with('.') && !s.contains(char::is_whitespace)
+}
+
+/// One call to the phone's app service, given at most `APP_CALL` seconds. A slow or refusing
+/// app service leaves the tunnel (and the screen reader on it) as it is; only a broken
+/// connection opens a new one.
+async fn app_call<T>(what: &str, fut: impl std::future::Future<Output = Result<T, IdeviceError>>) -> Result<T, Fail> {
+    match tokio::time::timeout(Duration::from_secs(APP_CALL), fut).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e @ IdeviceError::Socket(_))) => Err(Fail::from(e)),
+        Ok(Err(e @ (IdeviceError::DeviceLocked | IdeviceError::PasswordProtected))) => Err(mine(idev::friendly(&e))),
+        Ok(Err(e)) => Err(Fail { refused: true, ..mine(format!("{what}: {}", idev::friendly(&e))) }),
+        Err(_) => Err(mine(format!("The iPhone's app service didn't answer within {APP_CALL} s ({what}). Try again; the screen and the clipboard still work."))),
+    }
 }
 
 impl Conn {
@@ -334,7 +461,7 @@ impl Conn {
             None => format!("Could not open the developer tunnel: {e}"),
         })?;
         let hs = RsdHandshake::new(rsd).await.map_err(fr)?;
-        Ok(Conn { provider, adapter, hs, ax: None })
+        Ok(Conn { provider, adapter, hs, ax: None, apps: None })
     }
 
     /// Runs one job; false when the tunnel should be opened again.
@@ -391,7 +518,48 @@ impl Conn {
 
     /// Reads the screen's elements: a new reading, or (`fresh` false) the latest one if it is
     /// under 1.5 s old. `full` waits for the second pass, which adds identifiers and hints.
+    /// Reads the screen's elements (see `read_once`). When the phone's screen reader has stopped
+    /// answering, it is restarted once and the screen read again (see `ax_restart_due`).
     async fn read_ui(&mut self, fresh: bool, full: bool, offscreen: bool) -> Result<Screen, Fail> {
+        let mut restarted = false;
+        loop {
+            let (empty, unparsed) = match self.read_once(fresh || restarted, full, offscreen).await {
+                Ok(Some(mut screen)) => {
+                    AX_HEALTH.lock().unwrap().read(true, restarted);
+                    screen.reader_restarted = restarted;
+                    return Ok(screen);
+                }
+                Ok(None) => self.ax.as_ref().map(AxSub::counts).unwrap_or_default(),
+                Err(f) => return Err(f),
+            };
+            let locked = idev::passcode_locked(&self.provider).await;
+            if locked == Some(true) {
+                return Err(mine(LOCKED));
+            }
+            let due = {
+                let h = AX_HEALTH.lock().unwrap();
+                ax_restart_due(locked, empty, h.failed_last, h.restarted_at.map(|t| t.elapsed()), h.restart_unhelpful)
+            };
+            if !restarted && due {
+                match tokio::time::timeout(Duration::from_secs(8), self.restart_ax_daemon()).await {
+                    Ok(Ok(pid)) => {
+                        tracing::warn!("the iPhone's screen reader (axauditd, pid {pid}) stopped answering; ended it so the phone starts a new one");
+                        AX_HEALTH.lock().unwrap().restarted_at = Some(std::time::Instant::now());
+                        restarted = true;
+                        continue;
+                    }
+                    Ok(Err(f)) => tracing::warn!("could not restart the iPhone's screen reader: {}", f.message),
+                    Err(_) => tracing::warn!("could not restart the iPhone's screen reader: no answer"),
+                }
+            }
+            AX_HEALTH.lock().unwrap().read(false, restarted);
+            return Err(mine(no_tree(empty, unparsed, restarted)));
+        }
+    }
+
+    /// One reading: a new one, or (`fresh` false) the latest one if it is under 1.5 s old. `full`
+    /// waits for the second pass, which adds identifiers and hints. `None`: no tree came in time.
+    async fn read_once(&mut self, fresh: bool, full: bool, offscreen: bool) -> Result<Option<Screen>, Fail> {
         let opts = BuildOptions { include_offscreen: offscreen, raw: false };
         for attempt in 0..2 {
             if self.ax.as_ref().is_none_or(AxSub::is_closed) {
@@ -412,19 +580,32 @@ impl Conn {
                 if ax.is_closed() && attempt == 0 {
                     continue; // the connection dropped: open a new one once
                 }
-                let (empty, unparsed) = ax.counts();
-                return Err(mine(if empty > 0 {
-                    "The iPhone sent no elements for this screen. It may be locked, or the screen has none (games, video, camera): use a screenshot instead."
-                } else if unparsed > 0 {
-                    "The iPhone's answer about the screen wasn't understood. Try again."
-                } else {
-                    "The iPhone did not describe its screen in time. Try again; if it keeps happening, unlock the iPhone."
-                }));
+                return Ok(None);
             };
             let dump = if full { ax.wait_full(seq, SECOND_PASS_WAIT).await.unwrap_or(dump) } else { dump };
-            return Ok(Screen::build(&dump, opts));
+            return Ok(Some(Screen::build(&dump, opts)));
         }
         Err(mine("The connection to the iPhone's screen reader keeps closing. Try again."))
+    }
+
+    /// Ends the phone's screen reader (`axauditd`) so that the phone starts a new one. It can go
+    /// silent (it takes connections and answers nothing), and neither a new connection nor a new
+    /// tunnel brings it back. SIGABRT first, so the phone keeps a crash report of where it was
+    /// stuck, then SIGKILL. iphone-cli's way (github.com/HyunSeob/iphone-cli, MIT).
+    async fn restart_ax_daemon(&mut self) -> Result<u32, Fail> {
+        let mut s = self.app_service().await?;
+        let procs = app_call("listing the running apps", s.list_processes()).await?;
+        let pid = procs
+            .iter()
+            .find(|p| p.executable_url.as_ref().is_some_and(|u| local_path(&u.relative).ends_with("/axauditd")))
+            .map(|p| p.pid)
+            .ok_or_else(|| mine("The iPhone's screen reader (axauditd) isn't running."))?;
+        app_call("restarting the screen reader", s.send_signal(pid, 6)).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let _ = app_call("restarting the screen reader", s.send_signal(pid, 9)).await;
+        self.ax = None;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok(pid)
     }
 
     /// Adds whether the phone is locked to a reading of one of the system's surfaces (no app in
@@ -439,7 +620,7 @@ impl Conn {
                 }
                 Ok(screen)
             }
-            Err(f) if idev::passcode_locked(&self.provider).await == Some(true) => Err(Fail { message: LOCKED.into(), reset: f.reset }),
+            Err(f) if f.message != LOCKED && idev::passcode_locked(&self.provider).await == Some(true) => Err(Fail { message: LOCKED.into(), ..f }),
             Err(f) => Err(f),
         }
     }
@@ -463,43 +644,72 @@ impl Conn {
     }
 
     async fn app_service(&mut self) -> Result<AppServiceClient<Box<dyn ReadWrite>>, Fail> {
-        Ok(AppServiceClient::connect_rsd(&mut self.adapter, &mut self.hs).await?)
+        let (adapter, hs) = (&mut self.adapter, &mut self.hs);
+        app_call("connecting", AppServiceClient::connect_rsd(adapter, hs)).await
     }
 
     async fn apps(&mut self, all: bool) -> Result<Vec<App>, Fail> {
+        if let Some((with_hidden, at, apps)) = &self.apps {
+            if *with_hidden == all && at.elapsed() < APPS_FOR {
+                return Ok(apps.clone());
+            }
+        }
+        let streams = streams_apps(self.hs.services.get("com.apple.coredevice.appservice").and_then(|s| s.features.as_deref()));
         let mut s = self.app_service().await?;
-        let mut apps: Vec<App> = s.list_apps(false, true, all, false, true).await?.into_iter().map(App::from).collect();
+        let listed = if streams {
+            use futures_util::TryStreamExt;
+            app_call("listing the apps", s.stream_apps(false, true, all, false, true).try_collect::<Vec<AppListEntry>>()).await?
+        } else {
+            app_call("listing the apps", s.list_apps(false, true, all, false, true)).await?
+        };
+        let mut apps: Vec<App> = listed.into_iter().map(App::from).collect();
         apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.apps = Some((all, std::time::Instant::now(), apps.clone()));
         Ok(apps)
     }
 
     async fn launch(&mut self, app: &str, arguments: &[String], environment: &BTreeMap<String, String>, restart: bool) -> Result<(String, u32), Fail> {
-        let apps = self.apps(true).await?;
-        let bundle = resolve_app(&apps, app).map_err(mine)?.bundle_id.clone();
+        // A bundle id needs no listing of the apps; a name does.
+        let by_id = looks_like_bundle_id(app);
+        let bundle = if by_id { app.trim().to_string() } else { self.find_app(app).await?.bundle_id };
         let env: plist::Dictionary = environment.iter().map(|(k, v)| (k.clone(), plist::Value::String(v.clone()))).collect();
         let args: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        let mut s = self.app_service().await?;
         // Launch arguments and variables only reach a new process, so either one restarts the app.
         let restart = restart || !arguments.is_empty() || !environment.is_empty();
-        let r = s.launch_application(&bundle, &args, restart, false, Some(env), None, None).await.map_err(|e| match e {
-            IdeviceError::DeviceLocked | IdeviceError::PasswordProtected => Fail::from(e),
-            other => mine(format!("Could not open {bundle}: {}", idev::friendly(&other))),
-        })?;
-        Ok((bundle, r.pid))
+        let mut s = self.app_service().await?;
+        let first = app_call("opening the app", s.launch_application(&bundle, &args, restart, false, Some(env.clone()), None, None)).await;
+        let refused = match first {
+            Ok(r) => return Ok((bundle, r.pid)),
+            Err(f) if f.refused && by_id => f,
+            Err(f) => return Err(f.opening(&bundle)),
+        };
+        // Not a bundle id after all (an app called "Mail.ru"): look it up by name once.
+        let found = match self.find_app(app).await {
+            Ok(a) if a.bundle_id != bundle => a.bundle_id,
+            _ => return Err(refused.opening(&bundle)),
+        };
+        let mut s = self.app_service().await?;
+        let r = app_call("opening the app", s.launch_application(&found, &args, restart, false, Some(env), None, None)).await.map_err(|f| f.opening(&found))?;
+        Ok((found, r.pid))
+    }
+
+    /// The installed app `wanted` names (bundle id or name).
+    async fn find_app(&mut self, wanted: &str) -> Result<App, Fail> {
+        let apps = self.apps(true).await?;
+        resolve_app(&apps, wanted).cloned().map_err(mine)
     }
 
     async fn terminate(&mut self, app: &str) -> Result<(String, Vec<u32>), Fail> {
-        let apps = self.apps(true).await?;
-        let found = resolve_app(&apps, app).map_err(mine)?.clone();
+        let found = self.find_app(app).await?;
         let mut s = self.app_service().await?;
-        let procs = s.list_processes().await?;
+        let procs = app_call("listing the running apps", s.list_processes()).await?;
         let pids: Vec<u32> = procs
             .iter()
             .filter(|p| p.executable_url.as_ref().is_some_and(|u| inside(&found.path, &local_path(&u.relative))))
             .map(|p| p.pid)
             .collect();
         for &pid in &pids {
-            s.send_signal(pid, 9).await?; // SIGKILL, as Xcode's Stop does
+            app_call("closing the app", s.send_signal(pid, 9)).await?; // SIGKILL, as Xcode's Stop does
         }
         Ok((found.bundle_id, pids))
     }
@@ -590,10 +800,19 @@ pub async fn peek(adapter: &AdapterHandle, port: u16) -> Clip {
             return Clip::Image(kind.to_string(), bytes);
         }
         if let Ok(text) = String::from_utf8(bytes) {
-            return Clip::Text(text);
+            return text_clip(text);
         }
     }
     Clip::Unknown
+}
+
+/// Text from the clipboard: an empty string is an empty clipboard (emptying it sets "").
+pub fn text_clip(text: String) -> Clip {
+    if text.is_empty() {
+        Clip::Empty
+    } else {
+        Clip::Text(text)
+    }
 }
 
 /// Puts text or a picture on the clipboard (`Clip::Empty` empties it).
@@ -748,6 +967,50 @@ mod tests {
     }
 
     #[test]
+    fn lists_apps_the_way_the_phone_offers() {
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(streams_apps(Some(&f(&["com.apple.coredevice.feature.launchapplication", STREAM_APP_LIST]))));
+        assert!(!streams_apps(Some(&f(&["com.apple.coredevice.feature.listapps"]))));
+        assert!(!streams_apps(None));
+        for id in ["com.apple.Preferences", "org.example.app2"] {
+            assert!(looks_like_bundle_id(id), "{id}");
+        }
+        for name in ["Settings", "App Store", "Mr. Robot", ".hidden", "Notes."] {
+            assert!(!looks_like_bundle_id(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn restarts_the_screen_reader_only_when_it_helps() {
+        let long = Some(AX_RESTART_GAP);
+        // The second failure in a row on an unlocked phone, or several empty answers.
+        assert!(ax_restart_due(Some(false), 0, true, None, false));
+        assert!(ax_restart_due(Some(false), 3, false, long, false));
+        // One slow reading, a locked (or unknown) phone, a recent restart, or one that didn't help.
+        assert!(!ax_restart_due(Some(false), 0, false, None, false));
+        assert!(!ax_restart_due(Some(true), 5, true, None, false));
+        assert!(!ax_restart_due(None, 5, true, None, false));
+        assert!(!ax_restart_due(Some(false), 0, true, Some(Duration::from_secs(30)), false));
+        assert!(!ax_restart_due(Some(false), 0, true, None, true));
+        let mut h = AxHealth::default();
+        h.read(false, true);
+        assert!(h.failed_last && h.restart_unhelpful);
+        h.read(true, false);
+        assert!(!h.failed_last && !h.restart_unhelpful);
+        // No message asks to unlock: these come only from an unlocked phone.
+        for m in [no_tree(0, 0, false), no_tree(2, 0, false), no_tree(0, 1, false), no_tree(0, 0, true)] {
+            assert!(!m.to_lowercase().contains("unlock"), "{m}");
+        }
+        assert!(no_tree(0, 0, true).contains("restarted"));
+    }
+
+    #[test]
+    fn an_empty_text_is_an_empty_clipboard() {
+        assert!(matches!(text_clip(String::new()), Clip::Empty));
+        assert!(matches!(text_clip("hi".into()), Clip::Text(t) if t == "hi"));
+    }
+
+    #[test]
     fn finds_apps_by_bundle_id_or_name() {
         let apps = vec![app("com.apple.Preferences", "Settings"), app("com.a.notes", "Notes"), app("com.b.notes", "Notes"), app("com.c.maps", "Maps Pro")];
         assert_eq!(resolve_app(&apps, "com.apple.Preferences").unwrap().name, "Settings");
@@ -770,14 +1033,20 @@ mod tests {
     }
 
     /// A worker that takes requests and never answers them.
-    fn silent(_: Option<String>) -> Result<mpsc::UnboundedSender<Job>, String> {
+    fn silent(_: Option<String>, _: Busy) -> Result<mpsc::UnboundedSender<Job>, String> {
         let (tx, rx) = mpsc::unbounded_channel();
         std::mem::forget(rx);
         Ok(tx)
     }
 
+    /// A worker stuck on a screen reading.
+    fn stuck_reading(_: Option<String>, busy: Busy) -> Result<mpsc::UnboundedSender<Job>, String> {
+        *busy.lock().unwrap() = Some(("reading the screen", Instant::now()));
+        silent(None, busy)
+    }
+
     /// A worker that answers every request with an error.
-    fn refusing(_: Option<String>) -> Result<mpsc::UnboundedSender<Job>, String> {
+    fn refusing(_: Option<String>, _: Busy) -> Result<mpsc::UnboundedSender<Job>, String> {
         let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
         std::thread::spawn(move || {
             while let Some(job) = rx.blocking_recv() {
@@ -797,6 +1066,8 @@ mod tests {
         let s = services(silent);
         assert_eq!(s.ping(None).await.unwrap_err(), NO_ANSWER);
         assert!(!s.started(), "the stuck worker is let go");
+        let e = services(stuck_reading).ping(None).await.unwrap_err();
+        assert!(e.starts_with(NO_ANSWER) && e.contains("busy with reading the screen (0 s)"), "{e}");
         // A worker that answers stays for the next request, until a reset.
         let s = services(refusing);
         assert_eq!(s.ping(None).await.unwrap_err(), "refused");

@@ -42,7 +42,7 @@ impl Check {
 
 /// The checks that follow a failed one, marked as skipped.
 fn skip_rest(out: &mut Vec<Check>, after: &str) {
-    const ORDER: [&str; 8] = ["apple_device_service", "iphone_found", "trusted", "ios_version", "developer_mode", "developer_image", "developer_services", "screen_control"];
+    const ORDER: [&str; 11] = ["apple_device_service", "iphone_found", "trusted", "ios_version", "developer_mode", "unlocked", "developer_image", "developer_services", "apps", "screen_reading", "screen_control"];
     let from = ORDER.iter().position(|c| *c == after).map_or(ORDER.len(), |i| i + 1);
     for id in &ORDER[from..] {
         if !out.iter().any(|c| c.id == *id) {
@@ -58,7 +58,7 @@ pub fn healthy(checks: &[Check]) -> bool {
 
 /// The simulator needs nothing.
 pub fn simulated() -> Vec<Check> {
-    ["apple_device_service", "iphone_found", "trusted", "ios_version", "developer_mode", "developer_image", "developer_services", "screen_control"]
+    ["apple_device_service", "iphone_found", "trusted", "ios_version", "developer_mode", "unlocked", "developer_image", "developer_services", "apps", "screen_reading", "screen_control"]
         .into_iter()
         .map(|id| check(id, "ok", "The simulator needs no setup."))
         .collect()
@@ -154,6 +154,7 @@ pub async fn run(udid: Option<&str>, services: &Services, mirroring_on: bool) ->
     // True while the phone is locked with a passcode (see `idev::passcode_locked`).
     let locked = tokio::time::timeout(Duration::from_secs(3), ld.get_value(Some("PasswordProtected"), None)).await.ok().and_then(|v| v.ok()).and_then(|v| v.as_boolean());
     drop(ld);
+    out.push(unlocked_check(locked));
 
     out.push(image_check(idev::ddi_mounted(&provider, &version).await, locked));
 
@@ -164,7 +165,7 @@ pub async fn run(udid: Option<&str>, services: &Services, mirroring_on: bool) ->
             Err(_) if locked != Some(true) => {
                 // Stuck rather than locked: start the services over and ask once more.
                 services.reset();
-                services.ping(udid).await.map(|()| true)
+                services.ping(udid.clone()).await.map(|()| true)
             }
             other => other.map(|()| false),
         };
@@ -173,8 +174,16 @@ pub async fn run(udid: Option<&str>, services: &Services, mirroring_on: bool) ->
             skip_rest(&mut out, "developer_services");
             return out;
         }
+        out.push(apps_check(services.apps(udid.clone(), false).await.map(|a| a.len())));
+        out.push(if locked == Some(true) {
+            check("screen_reading", "skipped", "Not checked: the iPhone is locked.").user("Unlock the iPhone, then check again.")
+        } else {
+            reading_check(services.ui(udid, true, false, false).await.map(|s| (s.elements.len(), s.reader_restarted)))
+        });
     } else {
-        out.push(check("developer_services", "skipped", "Needs iOS 17 or newer."));
+        for id in ["developer_services", "apps", "screen_reading"] {
+            out.push(check(id, "skipped", "Needs iOS 17 or newer."));
+        }
     }
 
     out.push(if mirroring_on {
@@ -185,6 +194,37 @@ pub async fn run(udid: Option<&str>, services: &Services, mirroring_on: bool) ->
         check("screen_control", "skipped", format!("Screen mirroring and control need iOS 27 or newer (this iPhone has iOS {version})."))
     });
     out
+}
+
+/// Whether the iPhone is unlocked (`PasswordProtected` is true while it is locked).
+fn unlocked_check(locked: Option<bool>) -> Check {
+    match locked {
+        Some(false) => check("unlocked", "ok", "The iPhone is unlocked."),
+        Some(true) => check("unlocked", "warn", "The iPhone is locked: reading the screen and some checks below need it unlocked.")
+            .user("Unlock the iPhone and keep it unlocked while an agent uses it.")
+            .agent("Ask the person to unlock the iPhone; don't enter a passcode they haven't given you."),
+        None => check("unlocked", "warn", "Could not read whether the iPhone is locked."),
+    }
+}
+
+/// Listing the apps (the number found, or why it failed).
+fn apps_check(answer: Result<usize, String>) -> Check {
+    match answer {
+        Ok(n) => check("apps", "ok", format!("The app list answers ({n} apps).")),
+        Err(e) => check("apps", "warn", e).user("Unplug the iPhone, plug it back in and check again."),
+    }
+}
+
+/// One fresh reading of the screen (its number of elements and whether the phone's screen
+/// reader had to be restarted, or why it failed).
+fn reading_check(answer: Result<(usize, bool), String>) -> Check {
+    match answer {
+        Ok((n, false)) => check("screen_reading", "ok", format!("The screen reads ({n} elements).")),
+        Ok((n, true)) => check("screen_reading", "ok", format!("The screen reads ({n} elements): the iPhone's screen reader had stopped answering, so it was restarted.")),
+        Err(e) => check("screen_reading", "warn", e)
+            .user("Unplug the iPhone, plug it back in and check again.")
+            .agent("screen_screenshot still shows the screen."),
+    }
 }
 
 /// The Developer Disk Image check, from the phone's answer (see `idev::ddi_mounted`) and
@@ -225,7 +265,7 @@ mod tests {
         let mut out = vec![check("apple_device_service", "ok", ""), check("iphone_found", "fail", "")];
         skip_rest(&mut out, "iphone_found");
         let ids: Vec<&str> = out.iter().map(|c| c.id).collect();
-        assert_eq!(ids, ["apple_device_service", "iphone_found", "trusted", "ios_version", "developer_mode", "developer_image", "developer_services", "screen_control"]);
+        assert_eq!(ids, ["apple_device_service", "iphone_found", "trusted", "ios_version", "developer_mode", "unlocked", "developer_image", "developer_services", "apps", "screen_reading", "screen_control"]);
         assert!(out[2..].iter().all(|c| c.status == "skipped"));
         assert!(!healthy(&out));
         assert!(healthy(&simulated()));
@@ -248,5 +288,23 @@ mod tests {
         let stuck = services_check(Err("no".into()), Some(false));
         assert!(stuck.user_action.unwrap().contains("unplug"));
         assert!(stuck.agent_action.unwrap().contains("device_connect"));
+    }
+
+    #[test]
+    fn says_whether_the_phone_is_locked_and_what_works() {
+        // The setup check looked the same locked and unlocked; now one line differs.
+        assert_eq!(unlocked_check(Some(false)).status, "ok");
+        let locked = unlocked_check(Some(true));
+        assert_eq!(locked.status, "warn");
+        assert!(locked.user_action.unwrap().contains("Unlock"));
+        assert_eq!(unlocked_check(None).status, "warn");
+
+        assert!(apps_check(Ok(42)).detail.contains("42 apps"));
+        assert_eq!(apps_check(Err("no".into())).status, "warn");
+        assert_eq!(reading_check(Ok((12, false))).status, "ok");
+        assert!(reading_check(Ok((12, true))).detail.contains("restarted"));
+        let failed = reading_check(Err("slow".into()));
+        assert_eq!((failed.status, failed.detail.as_str()), ("warn", "slow"));
+        assert!(failed.agent_action.unwrap().contains("screen_screenshot"));
     }
 }

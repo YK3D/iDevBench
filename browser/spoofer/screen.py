@@ -96,6 +96,10 @@ def parse_input(v: Any) -> tuple:
     if t == "gesture":
         if v.get("name") not in GESTURES:
             raise ValueError(f"Unknown gesture '{v.get('name', '')}'. Use one of: home, app_switcher, control_centre, notification_centre, back")
+        if v["name"] == "home":
+            # Inside apps the phone ignored the swipe up from the bottom edge (a test on iOS 27);
+            # the home button goes home from any app.
+            return ("button", "home")
         return ("gesture", v["name"])
     if t == "button":
         name = v.get("name", "")
@@ -703,11 +707,11 @@ def display_rotation(info: Any) -> int:
 
 def display_size(info: Any) -> Optional[tuple[int, int]]:
     """The screen's size in pixels from a ``getdisplayinfo`` answer: the display's ``bounds``
-    (points, ``[[x, y], [w, h]]``) times its ``pointScale``."""
+    (``[[x, y], [w, h]]``, already in pixels; ``pointScale`` divides them into points)."""
     d = _chosen_display(info)
     num = (int, float)
-    scale, bounds = d.get("pointScale"), d.get("bounds")
-    if not isinstance(scale, num) or isinstance(scale, bool) or not isinstance(bounds, (list, tuple)):
+    bounds = d.get("bounds")
+    if not isinstance(bounds, (list, tuple)):
         return None
     if len(bounds) == 2 and isinstance(bounds[1], (list, tuple)) and len(bounds[1]) >= 2:
         w, h = bounds[1][0], bounds[1][1]
@@ -717,7 +721,7 @@ def display_size(info: Any) -> Optional[tuple[int, int]]:
         return None
     if not all(isinstance(v, num) and not isinstance(v, bool) for v in (w, h)):
         return None
-    w, h = round(w * scale), round(h * scale)
+    w, h = round(w), round(h)
     return (int(w), int(h)) if 1 <= w < 100_000 and 1 <= h < 100_000 else None
 
 

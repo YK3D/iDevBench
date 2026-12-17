@@ -22,6 +22,8 @@ The `idevbench` tools control a real iPhone connected to this computer, through 
 - Read each answer's `outcome`: `done` (sent; `screen_changed` and `app_changed` say what happened, `screen` is the new reading), `not_sent` (nothing reached the phone), `unknown` (it may or may not have happened: read the screen before trying again; never resend a message, purchase or post on `unknown`).
 - `app.name` null means one of the system's surfaces is in front: the Home Screen, Control Centre, the lock screen, or a system alert (for example a permission prompt). Banners and notifications may not show in the tree; take a screenshot if a tap seems blocked.
 - `locked: true` means the iPhone is locked (Lock Screen): ask the person to unlock it (see "The passcode" below).
+- `coverage` is how much of the screen the labelled elements describe (0 to 1). When it is low, a note says so: the screen is mostly a web view or custom drawing, so take a screenshot to see it.
+- `ui_wait_for` keeps looking when one reading of the screen fails (the phone busy, an app loading) and answers `met: false` at its time limit, with the last error in `note`.
 - After `ui_type`, `value_changed: false` means the field shows what it showed before, so the text may not have arrived: read the screen or take a screenshot rather than typing it again.
 - Don't type passwords or codes the user hasn't given you, and confirm with the user before sending, buying, deleting or posting anything.
 
@@ -54,7 +56,7 @@ Positions are fractions of the screenshot: `x = pixel x / width`, `y = pixel y /
 
 If the phone is locked, ask the user to unlock it. Unlock it yourself only when the user asks you to and gives you the passcode in this conversation:
 
-1. `screen_button` lock to wake the screen if it is dark, then `screen_gesture` home (swipe up) to show the keypad, and `screen_screenshot`.
+1. `screen_button` lock to wake the screen if it is dark, then `screen_swipe` up from the bottom edge (`x1` 0.5, `y1` 0.99, `x2` 0.5, `y2` 0.5) to show the keypad, and `screen_screenshot`.
 2. `screen_type` the passcode (if nothing appears, `screen_tap` the keypad digits instead), then `screen_screenshot` to check it opened.
 3. Use the passcode only to unlock. Never write it into files, notes, logs or other apps, and don't repeat it back.
 4. Never guess a passcode, and stop after one failed attempt: wrong passcodes lock the iPhone for longer and longer and can erase it.

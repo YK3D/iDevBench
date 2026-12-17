@@ -113,7 +113,14 @@ pub fn parse_input(v: &Value) -> Result<Input, String> {
             let g = GESTURES.iter().find(|g| g.0 == name).ok_or(format!(
                 "Unknown gesture '{name}'. Use one of: home, app_switcher, control_centre, notification_centre, back"
             ))?;
-            Input::Gesture(g.0)
+            if g.0 == "home" {
+                // Inside apps the phone ignored the swipe up from the bottom edge (a test on
+                // iOS 27); the home button goes home from any app.
+                let &(n, page, usage, hold) = &BUTTONS[0];
+                Input::Button(n, page, usage, hold)
+            } else {
+                Input::Gesture(g.0)
+            }
         }
         "button" => {
             let name = v.get("name").and_then(Value::as_str).unwrap_or("");
@@ -579,6 +586,7 @@ mod tests {
             Input::Touch { phase: Phase::Move, x: 0, y: 0, second: Some((65535, 32768)) }
         );
         assert_eq!(parse_input(&json!({"t": "gesture", "name": "back"})).unwrap(), Input::Gesture("back"));
+        assert_eq!(parse_input(&json!({"t": "gesture", "name": "home"})).unwrap(), Input::Button("home", 0x0C, 0x40, 50));
         assert_eq!(parse_input(&json!({"t": "long_press", "x": 0, "y": 0})).unwrap(), Input::LongPress { x: 0, y: 0, ms: 800 });
         assert_eq!(
             parse_input(&json!({"t": "key", "usage": 4, "command": true})).unwrap(),

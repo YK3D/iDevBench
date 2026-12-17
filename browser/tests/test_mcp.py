@@ -155,6 +155,7 @@ def test_plugin_skill_matches_the_guide():
 # changes, so a skill or setting changed under the same version never reaches people who have it.
 PLUGIN_VERSIONS = {
     "1.1.0": "5e8571fba7eea6d1fd41a61446f1543959c87b6140e7239c448d754eea144f5b",
+    "1.2.0": "b06f9ef43627f41df2d4ac7448bdafaec0b4efcd8f75c5292e7d1b075f3aa853",
 }
 
 

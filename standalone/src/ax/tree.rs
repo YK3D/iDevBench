@@ -139,7 +139,9 @@ pub struct Screen {
     pub elements: Vec<Element>,
     /// Whether the phone is locked, when it was asked (system surfaces and empty readings only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locked: Option<bool>,
+    pub locked: Option<bool>,    /// The phone's screen reader had stopped answering and was restarted for this reading.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reader_restarted: bool,
 }
 
 /// Role, label, value and rounded frame of one element.
@@ -213,6 +215,7 @@ impl Screen {
             apps: Vec::new(),
             elements: Vec::new(),
             locked: None,
+            reader_restarted: false,
         };
         // The screen is as large as the largest application frame.
         for key in &dump.applications {

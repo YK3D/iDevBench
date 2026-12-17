@@ -77,7 +77,7 @@
    "editions": [
     "standalone"
    ],
-   "description": "Check the iPhone's setup step by step (Apple's device service, the phone found, trusted, iOS version, Developer Mode, developer image, developer services, screen control). Each failed check has user_action (tell the user) and sometimes agent_action (a tool that fixes it). Use it when something fails and the error isn't clear.",
+   "description": "Check the iPhone's setup step by step (Apple's device service, the phone found, trusted, iOS version, Developer Mode, unlocked, developer image, developer services, apps, screen reading, screen control). Each failed check has user_action (tell the user) and sometimes agent_action (a tool that fixes it). Use it when something fails and the error isn't clear.",
    "inputSchema": {
     "type": "object",
     "properties": {},
@@ -945,7 +945,7 @@
     "gesture"
    ],
    "toolset": "screen",
-   "description": "A system gesture: home (Home Screen), app_switcher, control_centre, notification_centre or back (swipe in from the left edge).",
+   "description": "A system gesture: home (Home Screen; it presses the home button, which works inside apps), app_switcher, control_centre, notification_centre or back (swipe in from the left edge).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1110,7 +1110,7 @@
    "editions": [
     "standalone"
    ],
-   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. locked: true means the iPhone is locked (Lock Screen): ask the person to unlock it. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
+   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. coverage (0 to 1) is how much of the screen the labelled elements describe; when it is low (a web view or custom drawing), a note suggests a screenshot. locked: true means the iPhone is locked (Lock Screen): ask the person to unlock it. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1294,7 +1294,7 @@
    "editions": [
     "standalone"
    ],
-   "description": "Wait until an element appears (gone: true: until it disappears), for loading screens and animations. Each look takes about a second; timeout_ms is 10000 by default, 30000 at most. Answers met: true or false.",
+   "description": "Wait until an element appears (gone: true: until it disappears), for loading screens and animations. Each look takes about a second; timeout_ms is 10000 by default, 30000 at most. A reading that fails counts as not yet. Answers met: true or false (with the last error in note when readings failed).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1352,7 +1352,7 @@
    "editions": [
     "standalone"
    ],
-   "description": "What the iPhone's clipboard holds: text, a picture (shown to you), empty, or app_content (something copied in an app, such as rich text, which is left unread because reading it can stall the phone's clipboard).",
+   "description": "What the iPhone's clipboard holds: text, a picture (shown to you), empty, or app_content (something copied in an app, such as rich text, which is left unread because reading it can stall the phone's clipboard), or unknown (the phone didn't answer in time: try again).",
    "inputSchema": {
     "type": "object",
     "properties": {},

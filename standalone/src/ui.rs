@@ -98,11 +98,21 @@ pub fn view(screen: &Screen, rotation: Option<u16>) -> Value {
         "elements": elements.iter().map(|e| element_json(screen, e, rotation)).collect::<Vec<_>>(),
     });
     let mut notes = Vec::new();
+    if screen.reader_restarted {
+        notes.push("The iPhone's screen reader had stopped answering, so it was restarted for this reading.");
+    }
+    let covered = coverage(screen);
+    if !elements.is_empty() {
+        v["coverage"] = json!(round3(covered));
+    }
     if screen.locked == Some(true) {
         v["locked"] = json!(true);
         notes.push("The iPhone is locked (Lock Screen). Ask the person to unlock it; don't enter a passcode they haven't given you.");
     } else if elements.is_empty() {
         notes.push("No elements: this screen has none to read (a game, video, the camera, or a locked phone). Use screen_screenshot.");
+    }
+    if !elements.is_empty() && covered < THIN && screen.locked != Some(true) {
+        notes.push("Few elements describe this screen (a web view or custom drawing): use screen_screenshot to see it.");
     }
     if rotation.is_none() && screen.width > screen.height {
         notes.push("The iPhone is turned and screen mirroring is off, so x and y are left out.");
@@ -111,6 +121,37 @@ pub fn view(screen: &Screen, rotation: Option<u16>) -> Value {
         v["note"] = json!(notes.join(" "));
     }
     v
+}
+
+/// Below this coverage, a reading leaves most of the screen undescribed.
+const THIN: f64 = 0.1;
+
+/// How much of the screen the elements with a label or value describe, from 0 to 1: the share
+/// of points on a grid over the screen that lie in one. Containers as large as most of the screen
+/// don't count (a web view's frame says nothing about its text). After iCTRL's `ax_coverage`.
+pub fn coverage(screen: &Screen) -> f64 {
+    let (w, h) = (screen.width, screen.height);
+    if w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    let frames: Vec<Rect> = screen
+        .elements
+        .iter()
+        .filter(|e| e.role != "application" && (e.label.is_some() || e.value.is_some()))
+        .filter_map(|e| e.frame)
+        .filter(|f| f.w * f.h < 0.6 * w * h)
+        .collect();
+    let (cols, rows) = (24, 48);
+    let mut hit = 0;
+    for r in 0..rows {
+        for c in 0..cols {
+            let (x, y) = ((c as f64 + 0.5) * w / cols as f64, (r as f64 + 0.5) * h / rows as f64);
+            if frames.iter().any(|f| x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h) {
+                hit += 1;
+            }
+        }
+    }
+    hit as f64 / (cols * rows) as f64
 }
 
 /// What an agent gets when a selector finds no element or several: why, and what is there.
@@ -190,7 +231,7 @@ fn sim_el(id: &str, role: &str, label: &str, frame: (f64, f64, f64, f64), pid: i
 /// Settings has a General page, a Wi-Fi row and an Airplane Mode switch to try selectors on.
 pub fn sim_screen(front: Option<(&str, &str)>, page: &str, airplane: bool, search: &str) -> Screen {
     let (w, h) = SIM_SIZE;
-    let mut s = Screen { width: w, height: h, apps: Vec::new(), elements: Vec::new(), locked: None };
+    let mut s = Screen { width: w, height: h, apps: Vec::new(), elements: Vec::new(), locked: None, reader_restarted: false };
     let Some((bundle, name)) = front else {
         s.apps.push(AppInfo { pid: SYSTEM_PID, name: None, bundle_id: None });
         s.elements.push(sim_el("home", "application", "", (0.0, 0.0, w, h), SYSTEM_PID, ""));
@@ -238,7 +279,7 @@ mod tests {
 
     fn turned() -> Screen {
         // A landscape app (852 x 393) over the system's own surface (393 x 852, the panel).
-        let mut s = Screen { width: 852.0, height: 852.0, apps: vec![], elements: vec![], locked: None };
+        let mut s = Screen { width: 852.0, height: 852.0, apps: vec![], elements: vec![], locked: None, reader_restarted: false };
         s.apps.push(AppInfo { pid: 7, name: Some("Maps".into()), bundle_id: None });
         s.apps.push(AppInfo { pid: 1, name: None, bundle_id: None });
         s.elements.push(sim_el("app", "application", "Maps", (0.0, 0.0, 852.0, 393.0), 7, ""));
@@ -276,12 +317,28 @@ mod tests {
         assert_eq!(v["app"]["name"], "Settings");
         let general = v["elements"].as_array().unwrap().iter().find(|e| e["id"] == "general").unwrap();
         assert_eq!((general["x"].as_f64(), general["frame"][1].as_f64()), (Some(0.5), Some(330.0)));
-        assert!(view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: None }, None)["note"].as_str().unwrap().contains("screenshot"));
-        let locked = view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: Some(true) }, None);
+        assert!(view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: None, reader_restarted: false }, None)["note"].as_str().unwrap().contains("screenshot"));
+        let locked = view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: Some(true), reader_restarted: false }, None);
         assert_eq!(locked["locked"], true);
         assert!(locked["note"].as_str().unwrap().contains("unlock"));
-        let unlocked = view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: Some(false) }, None);
+        let unlocked = view(&Screen { width: 1.0, height: 1.0, apps: vec![], elements: vec![], locked: Some(false), reader_restarted: false }, None);
         assert!(unlocked.get("locked").is_none());
         assert!(unlocked["note"].as_str().unwrap().contains("screenshot"));
+    }
+
+    #[test]
+    fn says_when_few_elements_describe_the_screen() {
+        let settings = sim_screen(Some(("com.apple.Preferences", "Settings")), "", false, "");
+        let v = view(&settings, Some(0));
+        assert!(v["coverage"].as_f64().unwrap() > THIN, "{v}");
+        assert!(v.get("note").is_none_or(|n| !n.as_str().unwrap().contains("Few elements")), "{v}");
+        // A web view: one big unlabelled area and a small labelled button.
+        let mut web = Screen { width: 390.0, height: 844.0, apps: vec![], elements: vec![], locked: None, reader_restarted: true };
+        web.elements.push(sim_el("page", "other", "web content", (0.0, 0.0, 390.0, 844.0), 1, ""));
+        web.elements.push(sim_el("back", "button", "Back", (0.0, 50.0, 44.0, 44.0), 1, ""));
+        assert!(coverage(&web) < THIN);
+        let note = view(&web, Some(0))["note"].as_str().unwrap().to_string();
+        assert!(note.contains("Few elements") && note.contains("restarted"), "{note}");
+        assert_eq!(coverage(&Screen { width: 0.0, height: 0.0, apps: vec![], elements: vec![], locked: None, reader_restarted: false }), 0.0);
     }
 }
