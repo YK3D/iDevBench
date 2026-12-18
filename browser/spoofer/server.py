@@ -316,7 +316,9 @@ async def status():
         "version": __version__,
         "app": "browser",
         "feature_test": None,
-        "features": {"cli_driver": True, "tunnel_helper": True, "multi_device": True, "wifi": True},
+        "features": {"cli_driver": True, "tunnel_helper": True, "multi_device": True, "wifi": True, "phone_clipboard": False,
+                     "agent_activity": False},
+        "agent": {"paused": False},
         "driver": s.driver_key,
         "drivers": [{"key": k, "label": v.label, "live": v.live} for k, v in s.drivers.items()],
         "device": d.info.to_dict() if d.info else None,
@@ -983,7 +985,7 @@ async def screen_stop():
 @app.post("/api/screen/input")
 async def screen_input(body: dict):
     await S().screen.input(parse_input(body))
-    return {"ok": True}
+    return {"ok": True, "outcome": "done"}
 
 
 @app.get("/api/screen/screenshot")
@@ -1025,6 +1027,22 @@ async def screen_perf():
     return S().screen.get_perf()
 
 
+# The apps, the clipboard and the other agent and automation features are built in the
+# standalone app only (see CONTRIBUTING.md); their routes answer 501 here.
+STANDALONE_ONLY = "Not available in the browser edition; use the standalone app (iDevBench.exe)."
+
+
+@app.api_route("/api/doctor", methods=["GET"])
+@app.api_route("/api/ui/{rest:path}", methods=["GET", "POST"])
+@app.api_route("/api/apps", methods=["GET"])
+@app.api_route("/api/apps/{rest:path}", methods=["GET", "POST"])
+@app.api_route("/api/clipboard", methods=["GET", "POST"])
+@app.api_route("/api/agent", methods=["GET"])
+@app.api_route("/api/agent/{rest:path}", methods=["GET", "POST"])
+async def standalone_only():
+    raise HTTPException(501, STANDALONE_ONLY)
+
+
 # Windows' folder dialog. This server runs in the background, so the dialog gets a visible
 # (invisible-looking) topmost owner window to come up in front; the path is written as UTF-8
 # bytes because a background process has no console to set an encoding on.
@@ -1063,6 +1081,7 @@ async def pick_folder():
 async def mcp_setup(request: Request):
     v = mcp.command(request.headers.get("host", "127.0.0.1:8765"))
     v["claude_desktop"] = any(p.exists() for p in mcp.claude_desktop_configs())
+    v["toolsets"] = mcp.choosable_toolsets(mcp.spec(STATIC))
     return v
 
 
@@ -1078,7 +1097,7 @@ async def mcp_post(request: Request):
         msg = json.loads(await request.body())
     except ValueError:
         return JSONResponse(mcp._error(None, -32700, "Parse error"))
-    answer = await mcp.handle(msg, app, STATIC)
+    answer = await mcp.handle(msg, app, STATIC, request.query_params.get("toolsets"))
     return Response(status_code=202) if answer is None else JSONResponse(answer)
 
 

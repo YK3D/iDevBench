@@ -8,7 +8,7 @@ use idevice::{
     core_device::{
         build_keyframe_request, build_liveness, build_screen_audio_offer, build_screen_video_offer, build_start_audio_parameters,
         build_start_video_parameters, is_rtcp, ButtonState, CallInfoBlob, CoreDeviceServiceClient, DisplayServiceClient, IndigoHidClient,
-        ReportBlock, RtpPacket, TouchscreenContact, UniversalHidServiceClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE,
+        KeyboardUsage, ReportBlock, RtpPacket, TouchscreenContact, UniversalHidServiceClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE,
     },
     core_device_proxy::CoreDeviceProxy,
     diagnostics_relay::DiagnosticsRelayClient,
@@ -45,6 +45,17 @@ const MAX_KEY_REQUESTS: u32 = 3;
 const SILENCE: Duration = Duration::from_secs(6);
 /// Automatic restarts in a row (less than a minute apart) before giving up.
 const MAX_RESTARTS: u32 = 3;
+/// How long the phone gets to start sending a stream. A locked phone can keep the request waiting;
+/// without a limit, a restart or a try to reconnect could wait for ever.
+const START_LIMIT: Duration = Duration::from_secs(30);
+
+/// Starts one media stream (sound or screen) within [`START_LIMIT`].
+async fn start_stream(display: &mut DisplayServiceClient<Box<dyn ReadWrite>>, what: &str, params: idevice::xpc::Dictionary) -> Result<plist::Value, String> {
+    match tokio::time::timeout(START_LIMIT, display.start_media_stream(params)).await {
+        Ok(r) => r.map_err(|e| start_error(what, e)),
+        Err(_) => Err(format!("The iPhone didn't start sending its {what} within {} s. Unlock it and try again.", START_LIMIT.as_secs())),
+    }
+}
 
 /// How a stream ended without an error.
 enum Ended {
@@ -64,8 +75,17 @@ pub(super) async fn run(
     let mut ready = Some(ready);
     let mut rx = rx;
     let (mut restarts, mut last_restart) = (0, Instant::now());
+    // Since when the iPhone has been gone (after the stream had run), and the tries since.
+    let mut lost: Option<(Instant, u32)> = None;
     let result = loop {
-        match stream(&m, session, udid.clone(), audio_on, &mut rx, &mut ready).await {
+        let mut ran = false;
+        let r = stream(&m, session, udid.clone(), audio_on, &mut rx, &mut ready, &mut ran).await;
+        if ran {
+            if let Some((since, _)) = lost.take() {
+                m.note(format!("Mirroring reconnected after {} s.", since.elapsed().as_secs()));
+            }
+        }
+        match r {
             Ok(Ended::Restart { auto }) => {
                 if auto {
                     restarts = if last_restart.elapsed() < Duration::from_secs(60) { restarts + 1 } else { 1 };
@@ -78,13 +98,56 @@ pub(super) async fn run(
                 m.set(session, |s| s.note = Some("Reconnecting to the iPhone's screen…".into()));
             }
             Ok(Ended::Stopped) => break Ok(()),
-            Err(e) => break Err(e),
+            // It never ran: say why at once, as before.
+            Err(e) if ready.is_some() => break Err(e),
+            // It ran and then lost the iPhone (a cable pulled, Wi-Fi gone): keep trying for a while.
+            Err(e) => {
+                let (since, tries) = lost.get_or_insert_with(|| {
+                    m.note(format!("Mirroring lost the iPhone: {}", e.trim_end_matches('.')));
+                    (Instant::now(), 0)
+                });
+                *tries += 1;
+                let Some(wait) = super::retry_after(*tries, since.elapsed()) else {
+                    break Err(format!(
+                        "Lost the iPhone and couldn't reconnect within {} minutes ({}). Plug it in, unlock it and start mirroring again.",
+                        super::RECONNECT_FOR.as_secs() / 60,
+                        e.trim_end_matches('.')
+                    ));
+                };
+                m.reset_perf(session);
+                m.set(session, |s| {
+                    s.state = "reconnecting";
+                    s.note = Some("Reconnecting… Plug the iPhone back in and unlock it.".into());
+                });
+                if !wait_out(&mut rx, wait).await {
+                    break Ok(()); // stopped meanwhile
+                }
+            }
         }
     };
     if let Some(r) = ready.take() {
         let _ = r.send(Err(result.clone().err().unwrap_or_else(|| "Screen mirroring stopped.".into())));
     }
     m.ended(session, result.err());
+}
+
+/// Waits `wait` between tries to reconnect, answering requests meanwhile (nothing is queued for
+/// later: an input sent to a phone that came back would land on a screen nobody saw). False when
+/// mirroring was stopped.
+async fn wait_out(rx: &mut mpsc::UnboundedReceiver<Cmd>, wait: Duration) -> bool {
+    let until = tokio::time::sleep(wait);
+    tokio::pin!(until);
+    loop {
+        tokio::select! {
+            _ = &mut until => return true,
+            cmd = rx.recv() => match cmd {
+                None => return false,
+                Some(Cmd::Input(_, r)) => { let _ = r.send(Err(super::RECONNECTING.into())); }
+                Some(Cmd::Screenshot(r)) => { let _ = r.send(Err(super::RECONNECTING.into())); }
+                Some(Cmd::StartPerf) => {}
+            }
+        }
+    }
 }
 
 /// The `streamConfig` values of a start answer: the phone's RTP port and both SSRCs.
@@ -127,6 +190,7 @@ async fn stream(
     audio_on: bool,
     rx: &mut mpsc::UnboundedReceiver<Cmd>,
     ready: &mut Option<oneshot::Sender<Result<(), String>>>,
+    ran: &mut bool,
 ) -> Result<Ended, String> {
     let fr = |e: idevice::IdeviceError| idev::friendly(&e);
     let (provider, _) = idev::find_device(udid.as_deref(), crate::device::Via::Auto).await?;
@@ -174,12 +238,12 @@ async fn stream(
     // The audio stream goes first: it sets up the screen-sharing session the video joins.
     let offer = build_screen_audio_offer(&call_id(), &call_info).map_err(fr)?;
     let a_params = build_start_audio_parameters(&host, audio_udp.local_port(), &peer, 50000, offer, CLIENT_FEATURES, session_id);
-    let (a_port, a_ours, a_phone) = stream_config(&display.start_media_stream(a_params).await.map_err(|e| start_error("sound", e))?);
+    let (a_port, a_ours, a_phone) = stream_config(&start_stream(&mut display, "sound", a_params).await?);
     let our_ssrc: u32 = rand::random();
     let offer = build_screen_video_offer(&call_id(), &call_info, our_ssrc).map_err(fr)?;
     // shortcut: display 1 is the built-in screen; foldables with two panels would need the active one.
     let v_params = build_start_video_parameters(&host, video_udp.local_port(), &peer, 50001, offer, CLIENT_FEATURES, 1, session_id);
-    let (v_port, v_ours, v_phone) = stream_config(&display.start_media_stream(v_params).await.map_err(|e| start_error("screen", e))?);
+    let (v_port, v_ours, v_phone) = stream_config(&start_stream(&mut display, "screen", v_params).await?);
     let v_ours = if v_ours != 0 { v_ours } else { our_ssrc };
 
     // Touch and buttons are refused until the phone has matched them to the new stream.
@@ -212,18 +276,29 @@ async fn stream(
         s.audio = decoder.is_some();
         s.note = (!note.is_empty()).then(|| note.join(" "));
     });
+    *ran = true;
     if let Some(r) = ready.take() {
         let _ = r.send(Ok(()));
     }
     // Input runs on its own task, in order: a held button (Siri: 1 s), a swipe or typing must
     // not stop the picture from being received meanwhile.
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<(Input, oneshot::Sender<Result<(), String>>)>();
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<(Input, oneshot::Sender<super::Done>)>();
     let mi = m.clone();
+    // Text the US keyboard can't type (accents, emoji, other scripts) is pasted through the clipboard.
+    let clipboard = hs.services.get(PASTEBOARD).map(|s| (adapter.clone(), s.port));
     tasks.push(tokio::task::spawn_local(async move {
         let (mut hid, mut indigo) = (hid, indigo);
         while let Some((i, r)) = input_rx.recv().await {
             let rotation = mi.status().rotation;
-            let _ = r.send(apply(i, hid.as_mut(), indigo.as_mut(), rotation).await);
+            let done = match (i, &clipboard) {
+                (Input::Text(t), Some((adapter, port))) if needs_paste(&t) => paste_text(hid.as_mut(), indigo.as_mut(), adapter, *port, &t).await,
+                (Input::Text(t), None) if needs_paste(&t) => apply(Input::Text(t), hid.as_mut(), indigo.as_mut(), rotation)
+                    .await
+                    .map(|_| Some("This iPhone's clipboard service isn't available, so accents, emoji and other characters the US keyboard lacks were skipped.".to_string())),
+                (Input::Shortcuts(keys), _) => shortcuts(hid.as_mut(), indigo.as_mut(), &keys).await.map(|_| None),
+                (i, _) => apply(i, hid.as_mut(), indigo.as_mut(), rotation).await.map(|_| None),
+            };
+            let _ = r.send(done);
         }
     }));
 
@@ -271,7 +346,14 @@ async fn stream(
                     }
                     if depack.config_changed {
                         if let Some(c) = depack.decoder_config() {
-                            m.set(session, |s| { s.width = Some(c.width); s.height = Some(c.height); });
+                            m.set(session, |s| {
+                                // The screen's own size, once the phone has told it, stays.
+                                let from_stream = s.width.is_none() || (s.width, s.height) == (s.stream_width, s.stream_height);
+                                (s.stream_width, s.stream_height) = (Some(c.width), Some(c.height));
+                                if from_stream {
+                                    (s.width, s.height) = (Some(c.width), Some(c.height));
+                                }
+                            });
                             m.send_config(session, config_message(&c));
                         }
                         depack.config_changed = false;
@@ -306,8 +388,8 @@ async fn stream(
             }
             cmd = rx.recv() => match cmd {
                 None => break Ok(Ended::Stopped),
-                Some(Cmd::Input(Input::KeyFrame, r)) => { want_key = true; let _ = r.send(Ok(())); }
-                Some(Cmd::Input(Input::Refresh, r)) => { let _ = r.send(Ok(())); break Ok(Ended::Restart { auto: false }); }
+                Some(Cmd::Input(Input::KeyFrame, r)) => { want_key = true; let _ = r.send(Ok(None)); }
+                Some(Cmd::Input(Input::Refresh, r)) => { let _ = r.send(Ok(None)); break Ok(Ended::Restart { auto: false }); }
                 Some(Cmd::Input(i, r)) => {
                     let _ = input_tx.send((i, r));
                 }
@@ -344,6 +426,115 @@ async fn key(indigo: &mut Indigo, usage: u64, shift: bool) -> Result<(), idevice
     Ok(())
 }
 
+const PASTEBOARD: &str = "com.apple.coredevice.pasteboardservice";
+
+/// Whether the text has characters the US keyboard layout can't type.
+fn needs_paste(text: &str) -> bool {
+    text.chars().any(|c| super::char_usage(c).is_none())
+}
+
+const NO_CONTROL: &str = "The iPhone did not accept touch input in this session. Stop and start mirroring again.";
+const COMMAND: u64 = 0xE3;
+/// What a pasted text's answer always says: the keys went out, but only the screen can tell
+/// whether the app took the paste.
+pub const PASTED: &str = "Typed by pasting through the iPhone's clipboard. Read the screen to check it arrived: some apps block pasting \
+                          (Settings › Apps › the app › Paste from Other Apps).";
+
+/// Presses `combos` (a HID keyboard usage, with ⌘ held or not) on a keyboard attached to the
+/// phone for them, then removes it, whatever happened. The phone takes shortcuts such as ⌘V and
+/// ⌘A from an attached keyboard; from the screen's own key events it doesn't. The steps and
+/// waits are iphone-cli's (github.com/HyunSeob/iphone-cli, MIT), measured on iOS 27: keys sent
+/// sooner than 700 ms after attaching were lost. While it is attached, the on-screen keyboard
+/// hides; it comes back when it is removed.
+///
+/// The outer error: no keyboard could be attached, so nothing was pressed. The inner one: a key
+/// may have gone out.
+async fn attached_keys(hid: &mut Hid, combos: &[(u64, bool)]) -> Result<Result<(), String>, String> {
+    const ATTACH: Duration = Duration::from_millis(700);
+    let usage = |raw: u64| KeyboardUsage::new(raw as u16).map_err(|e| format!("key {raw:#x}: {e}"));
+    let mut board = hid.create_main_keyboard().await.map_err(|e| format!("Could not attach a keyboard to the iPhone: {e}"))?;
+    tokio::time::sleep(ATTACH).await;
+    let mut pressed = Ok(());
+    for &(key, command) in combos {
+        let (hid, board) = (&mut *hid, &mut board);
+        pressed = async move {
+            if command {
+                hid.main_keyboard_key_down(board, usage(COMMAND)?).await.map_err(|e| e.to_string())?;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            hid.main_keyboard_key_down(board, usage(key)?).await.map_err(|e| e.to_string())?;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            hid.set_main_keyboard_usages(board, std::iter::empty()).await.map_err(|e| e.to_string())?; // all up at once
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            Ok::<(), String>(())
+        }
+        .await;
+        if pressed.is_err() {
+            break;
+        }
+    }
+    let removed = hid.remove_main_keyboard(&mut board).await;
+    Ok(pressed.and(removed.map_err(|e| format!("Could not remove the keyboard attached to the iPhone: {e}"))))
+}
+
+/// `combos` on the screen's own key events, for when no keyboard can be attached.
+async fn indigo_keys(indigo: &mut Indigo, combos: &[(u64, bool)]) -> Result<(), String> {
+    for &(key, command) in combos {
+        let keys: &[u64] = if command { &[COMMAND, key] } else { &[key] };
+        for &k in keys {
+            indigo.send_keyboard(k, ButtonState::Down).await.map_err(|e| idev::friendly(&e))?;
+        }
+        for &k in keys.iter().rev() {
+            indigo.send_keyboard(k, ButtonState::Up).await.map_err(|e| idev::friendly(&e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Shortcuts on an attached keyboard, else (only when none could be attached, so nothing went
+/// out twice) on the screen's key events.
+async fn shortcuts(hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, combos: &[(u64, bool)]) -> Result<(), String> {
+    for &(key, _) in combos {
+        KeyboardUsage::new(key as u16).map_err(|e| format!("key {key:#x}: {e}"))?;
+    }
+    let not_attached = match hid {
+        Some(hid) => match attached_keys(hid, combos).await {
+            Ok(pressed) => return pressed,
+            Err(e) => e,
+        },
+        None => NO_CONTROL.to_string(),
+    };
+    match indigo {
+        Some(indigo) => indigo_keys(indigo, combos).await,
+        None => Err(not_attached),
+    }
+}
+
+/// Types `text` by putting it on the phone's clipboard and pressing ⌘V, then puts back what the
+/// clipboard held, if it still holds the pasted text (as iphone-cli does, MIT). Items copied in an
+/// app can't be read from here, so they can't be put back; the answer says so.
+async fn paste_text(hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, adapter: &idevice::tcp::handle::AdapterHandle, port: u16, text: &str) -> super::Done {
+    use crate::device::services::{peek, restore_clip, set_clip, Clip};
+    const V: u64 = 0x19;
+    if hid.is_none() && indigo.is_none() {
+        return Err(NO_CONTROL.into());
+    }
+    let before = peek(adapter, port).await;
+    set_clip(adapter, port, &Clip::Text(text.to_string())).await?;
+    let sent = shortcuts(hid, indigo, &[(V, true)]).await;
+    let restored = restore_clip(adapter, port, &before, text).await;
+    if let Err(e) = sent {
+        return Err(format!("{e} The text may have been typed or not: look before sending it again."));
+    }
+    Ok(Some(match (restored, &before) {
+        (true, _) => PASTED.to_string(),
+        (false, Clip::AppContent | Clip::Unknown) => format!(
+            "{PASTED} The clipboard held something copied in an app, which can't be read from here, so it could not be put back; the typed text was removed from it."
+        ),
+        (false, _) => format!("{PASTED} The clipboard could not be put back as it was (it may have changed meanwhile)."),
+    }))
+}
+
 /// A point on the upright picture (fractions) -> the phone's native touch coordinates.
 fn upright_to_native(u: f64, v: f64, rotation: u16) -> (u16, u16) {
     let (x, y) = match rotation {
@@ -370,8 +561,6 @@ async fn gesture(hid: &mut Hid, name: &str, rotation: u16) -> Result<(), Idevice
 }
 
 async fn apply(i: Input, hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, rotation: u16) -> Result<(), String> {
-    const NO_CONTROL: &str = "The iPhone did not accept touch input in this session. Stop and start mirroring again.";
-    const COMMAND: u64 = 0xE3;
     let r = match i {
         Input::Touch { phase, x, y, second: None } => {
             let state = if phase == Phase::Up { TOUCHSCREEN_STATE_RELEASE } else { TOUCHSCREEN_STATE_CONTACT };
@@ -397,6 +586,8 @@ async fn apply(i: Input, hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, rot
         Input::Key { usage, down: Some(down), command: false } => {
             indigo.ok_or(NO_CONTROL)?.send_keyboard(usage, if down { ButtonState::Down } else { ButtonState::Up }).await
         }
+        // A whole shortcut (⌘A, ⌘V): the phone takes those from an attached keyboard.
+        Input::Key { usage, down: None, command: true } => return shortcuts(hid, indigo, &[(usage, true)]).await,
         Input::Key { usage, down, command } => {
             let indigo = indigo.ok_or(NO_CONTROL)?;
             let keys: &[u64] = if command { &[COMMAND, usage] } else { &[usage] };
@@ -422,6 +613,7 @@ async fn apply(i: Input, hid: Option<&mut Hid>, indigo: Option<&mut Indigo>, rot
             }
             Ok(())
         }
+        Input::Shortcuts(combos) => return shortcuts(hid, indigo, &combos).await,
         Input::KeyFrame | Input::Refresh => Ok(()),
     };
     r.map_err(|e| idev::friendly(&e))
@@ -437,6 +629,12 @@ async fn follow_rotation(m: Arc<Screen>, session: u64, mut info: CoreDeviceServi
         if r != rotation {
             rotation = r;
             m.set(session, |s| s.rotation = r);
+        }
+        if let Some((w, h)) = display_size(&v) {
+            let st = m.status();
+            if (st.width, st.height) != (Some(w), Some(h)) {
+                m.set(session, |s| (s.width, s.height) = (Some(w), Some(h)));
+            }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -555,19 +753,41 @@ async fn battery(m: Arc<Screen>, session: u64, mut d: DiagnosticsRelayClient) {
 
 /// Clockwise degrees (0, 90, 180, 270) that turn the streamed picture upright, from a
 /// `getdisplayinfo` answer: the built-in display in use, else the primary one.
-fn display_rotation(info: &plist::Value) -> u16 {
+/// The display a `getdisplayinfo` answer is about: the built-in one in use, else the primary one.
+fn chosen_display(info: &plist::Value) -> Option<&plist::Value> {
     let displays = info.as_dictionary().and_then(|d| d.get("displays")).and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
     let get = |d: &plist::Value, k: &str| d.as_dictionary().and_then(|d| d.get(k)).cloned();
     let flag = |d: &plist::Value, k: &str| get(d, k).and_then(|v| v.as_boolean()).unwrap_or(false);
     let built_in: Vec<&plist::Value> = displays.iter().filter(|d| !flag(d, "external")).collect();
-    let chosen = built_in
+    built_in
         .iter()
         .find(|d| flag(d, "active"))
         .or_else(|| built_in.iter().find(|d| get(d, "backlightState").and_then(|v| v.as_string().map(String::from)).is_some_and(|b| b != "off")))
         .copied()
         .or_else(|| displays.iter().find(|d| flag(d, "primary")))
-        .or_else(|| displays.first());
-    match chosen.and_then(|d| get(d, "currentOrientation")).and_then(|v| v.as_string().map(String::from)).as_deref() {
+        .or_else(|| displays.first())
+}
+
+/// The screen's size in pixels from a `getdisplayinfo` answer: the display's `bounds`
+/// (`[[x, y], [w, h]]`, already in pixels; `pointScale` divides them into points).
+fn display_size(info: &plist::Value) -> Option<(u32, u32)> {
+    let d = chosen_display(info)?.as_dictionary()?;
+    let bounds = d.get("bounds")?.as_array()?;
+    let (w, h) = match bounds.as_slice() {
+        [_, size] => {
+            let size = size.as_array()?;
+            (num(size.first())?, num(size.get(1))?)
+        }
+        [_, _, w, h] => (num(Some(w))?, num(Some(h))?),
+        _ => return None,
+    };
+    let (w, h) = (w.round(), h.round());
+    (w >= 1.0 && h >= 1.0 && w < 100_000.0 && h < 100_000.0).then_some((w as u32, h as u32))
+}
+
+fn display_rotation(info: &plist::Value) -> u16 {
+    let get = |d: &plist::Value, k: &str| d.as_dictionary().and_then(|d| d.get(k)).cloned();
+    match chosen_display(info).and_then(|d| get(d, "currentOrientation")).and_then(|v| v.as_string().map(String::from)).as_deref() {
         Some("rot90") => 90,
         Some("rot180") => 180,
         Some("rot270") => 270,
@@ -586,6 +806,14 @@ async fn screenshot(adapter: &mut idevice::tcp::handle::AdapterHandle, hs: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pastes_only_what_the_keyboard_cant_type() {
+        assert!(!needs_paste("Hello, world! 123 ~_+{}\n"));
+        assert!(needs_paste("café"));
+        assert!(needs_paste("hi 👋"));
+        assert!(needs_paste("こんにちは"));
+    }
 
     #[test]
     fn sequence_numbers_extend_across_wraps() {
@@ -630,6 +858,36 @@ mod tests {
         let single = d(&[("displays", plist::Value::Array(vec![d(&[("currentOrientation", s("rot90"))])]))]);
         assert_eq!(display_rotation(&single), 90);
         assert_eq!(display_rotation(&plist::Value::Boolean(true)), 0);
+    }
+
+    #[test]
+    fn reads_the_screen_size() {
+        let d = |pairs: &[(&str, plist::Value)]| plist::Value::Dictionary(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+        let pair = |a: f64, b: f64| plist::Value::Array(vec![plist::Value::Real(a), plist::Value::Real(b)]);
+        let display = |active: bool, w: f64, h: f64, scale: plist::Value| {
+            d(&[
+                ("active", plist::Value::Boolean(active)),
+                ("bounds", plist::Value::Array(vec![pair(0.0, 0.0), pair(w, h)])),
+                ("pointScale", scale),
+            ])
+        };
+        let info = d(&[(
+            "displays",
+            plist::Value::Array(vec![display(false, 100.0, 100.0, plist::Value::Real(1.0)), display(true, 1170.0, 2532.0, plist::Value::Integer(3.into()))]),
+        )]);
+        // `bounds` are pixels already (an iPhone 13 Pro read 3510×7596 when they were scaled again).
+        assert_eq!(display_size(&info), Some((1170, 2532)));
+        let flat = d(&[(
+            "displays",
+            plist::Value::Array(vec![d(&[
+                ("bounds", plist::Value::Array([0.0, 0.0, 1179.0, 2556.0].into_iter().map(plist::Value::Real).collect())),
+                ("pointScale", plist::Value::Real(3.0)),
+            ])]),
+        )]);
+        assert_eq!(display_size(&flat), Some((1179, 2556)));
+        assert_eq!(display_size(&d(&[("displays", plist::Value::Array(vec![d(&[("pointScale", plist::Value::Real(3.0))])]))])), None);
+        assert_eq!(display_size(&d(&[("displays", plist::Value::Array(vec![display(true, 0.0, 0.0, plist::Value::Real(3.0))]))])), None);
+        assert_eq!(display_size(&plist::Value::Boolean(true)), None);
     }
 
     #[test]

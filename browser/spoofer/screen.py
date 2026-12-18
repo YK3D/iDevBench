@@ -96,6 +96,10 @@ def parse_input(v: Any) -> tuple:
     if t == "gesture":
         if v.get("name") not in GESTURES:
             raise ValueError(f"Unknown gesture '{v.get('name', '')}'. Use one of: home, app_switcher, control_centre, notification_centre, back")
+        if v["name"] == "home":
+            # Inside apps the phone ignored the swipe up from the bottom edge (a test on iOS 27);
+            # the home button goes home from any app.
+            return ("button", "home")
         return ("gesture", v["name"])
     if t == "button":
         name = v.get("name", "")
@@ -427,7 +431,8 @@ def _stream_config(answer: Any) -> tuple[int, int, int]:
 
 
 def _status(**kw) -> dict:
-    s = {"state": "off", "error": None, "simulated": False, "width": None, "height": None, "audio": False, "note": None,
+    s = {"state": "off", "error": None, "simulated": False, "width": None, "height": None,
+         "stream_width": None, "stream_height": None, "audio": False, "note": None,
          "rotation": 0, "device_name": None, "ios": None}
     s.update(kw)
     return s
@@ -497,7 +502,8 @@ class Screen:
         self._set(session)
         if simulated:
             self._live = None
-            self._set(session, state="on", width=1170, height=2532, device_name="Simulated iPhone", ios="27.0",
+            self._set(session, state="on", width=1170, height=2532, stream_width=1170, stream_height=2532,
+                      device_name="Simulated iPhone", ios="27.0",
                       note="Simulator: there is no real screen; input is accepted and ignored.")
             return dict(self.status)
         ready: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -523,6 +529,8 @@ class Screen:
         return dict(self.status)
 
     def _require(self) -> Optional["_Live"]:
+        if self.status["state"] == "reconnecting":
+            raise ScreenError(RECONNECTING)
         if self.status["state"] != "on":
             raise ScreenError("Screen mirroring is not running. Start it first.")
         return self._live
@@ -555,6 +563,7 @@ class Screen:
     async def _run(self, session: int, udid: Optional[str], audio: bool, ready: asyncio.Future) -> None:
         error = None
         restarts, last_restart = 0, 0.0
+        lost: Optional[list] = None  # [since, tries] once the stream had run and then lost the iPhone
         try:
             while True:
                 try:
@@ -562,6 +571,9 @@ class Screen:
                         live = _Live(self, session)
                         await live.open(stack, udid, audio)
                         self._live = live
+                        if lost is not None:
+                            log.info("Mirroring reconnected after %d s.", time.monotonic() - lost[0])
+                            lost = None
                         if not ready.done():
                             ready.set_result(None)
                         await live.loop()
@@ -573,19 +585,66 @@ class Screen:
                         if restarts > MAX_RESTARTS:
                             raise ScreenError("The iPhone stopped sending its screen. Unlock it, then start mirroring again.") from None
                     self._set(session, note="Reconnecting to the iPhone's screen…")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - it ran and then lost the iPhone: keep trying for a while
+                    self._live = None
+                    if not ready.done():
+                        raise  # it never ran: say why at once, as before
+                    message = _message(e).rstrip(".")
+                    if lost is None:
+                        lost = [time.monotonic(), 0]
+                        log.info("Mirroring lost the iPhone: %s", message)
+                    lost[1] += 1
+                    wait = retry_after(lost[1], time.monotonic() - lost[0])
+                    if wait is None:
+                        raise ScreenError(f"Lost the iPhone and couldn't reconnect within {int(RECONNECT_FOR) // 60} minutes ({message}). "
+                                          "Plug it in, unlock it and start mirroring again.") from None
+                    self.perf = empty_perf()
+                    self._set(session, state="reconnecting", note="Reconnecting… Plug the iPhone back in and unlock it.")
+                    await asyncio.sleep(wait)
         except asyncio.CancelledError:
             raise
-        except ScreenError as e:
-            error = str(e)
         except Exception as e:  # noqa: BLE001 - shown to the user
-            log.exception("screen mirroring failed")
-            from .device.pmd3 import _friendly
-
-            error = _friendly(e)
+            if not isinstance(e, ScreenError):
+                log.exception("screen mirroring failed")
+            error = _message(e)
         finally:
             if not ready.done():
                 ready.set_exception(ScreenError(error or "Screen mirroring stopped."))
             self._ended(session, error)
+
+
+# How long the phone gets to start sending a stream. A locked phone can keep the request waiting;
+# without a limit, a restart or a try to reconnect could wait for ever.
+START_LIMIT = 30.0
+
+
+async def _within_start_limit(what: str, start) -> Any:
+    try:
+        return await asyncio.wait_for(start, START_LIMIT)
+    except asyncio.TimeoutError:
+        raise ScreenError(f"The iPhone didn't start sending its {what} within {int(START_LIMIT)} s. Unlock it and try again.") from None
+
+
+def _message(e: BaseException) -> str:
+    if isinstance(e, ScreenError):
+        return str(e)
+    from .device.pmd3 import _friendly
+
+    return _friendly(e)
+
+
+RECONNECT_FOR = 120.0  # seconds a session that ran keeps trying to get the iPhone back
+RECONNECTING = "The iPhone's screen is reconnecting, so nothing was sent. Try again in a moment."
+
+
+def retry_after(attempt: int, lost_for: float) -> Optional[float]:
+    """After the iPhone went away (``lost_for`` seconds ago): seconds to wait before try number
+    ``attempt`` (from 1), or None to give up. 2, 4, 8, then every 15 s, for RECONNECT_FOR."""
+    if lost_for >= RECONNECT_FOR:
+        return None
+    return float(min(2 ** min(max(attempt, 1), 4), 15))
 
 
 MEDIA_IN_USE_CODE = 9022
@@ -629,16 +688,41 @@ def memory(sys_values: dict) -> tuple[Optional[float], Optional[float]]:
     return used, total
 
 
+def _chosen_display(info: Any) -> dict:
+    """The display a ``getdisplayinfo`` answer is about: the built-in one in use, else the primary one."""
+    displays = info.get("displays", []) if isinstance(info, dict) else []
+    displays = [d for d in displays if isinstance(d, dict)]
+    built_in = [d for d in displays if not d.get("external")]
+    return (next((d for d in built_in if d.get("active")), None)
+            or next((d for d in built_in if d.get("backlightState", "off") != "off"), None)
+            or next((d for d in displays if d.get("primary")), None)
+            or (displays[0] if displays else {}))
+
+
 def display_rotation(info: Any) -> int:
     """Clockwise degrees (0, 90, 180, 270) that turn the streamed picture upright, from a
-    ``getdisplayinfo`` answer: the built-in display in use, else the primary one."""
-    displays = info.get("displays", []) if isinstance(info, dict) else []
-    built_in = [d for d in displays if not d.get("external")]
-    chosen = (next((d for d in built_in if d.get("active")), None)
-              or next((d for d in built_in if d.get("backlightState", "off") != "off"), None)
-              or next((d for d in displays if d.get("primary")), None)
-              or (displays[0] if displays else {}))
-    return {"rot90": 90, "rot180": 180, "rot270": 270}.get(chosen.get("currentOrientation"), 0)
+    ``getdisplayinfo`` answer."""
+    return {"rot90": 90, "rot180": 180, "rot270": 270}.get(_chosen_display(info).get("currentOrientation"), 0)
+
+
+def display_size(info: Any) -> Optional[tuple[int, int]]:
+    """The screen's size in pixels from a ``getdisplayinfo`` answer: the display's ``bounds``
+    (``[[x, y], [w, h]]``, already in pixels; ``pointScale`` divides them into points)."""
+    d = _chosen_display(info)
+    num = (int, float)
+    bounds = d.get("bounds")
+    if not isinstance(bounds, (list, tuple)):
+        return None
+    if len(bounds) == 2 and isinstance(bounds[1], (list, tuple)) and len(bounds[1]) >= 2:
+        w, h = bounds[1][0], bounds[1][1]
+    elif len(bounds) == 4:
+        w, h = bounds[2], bounds[3]
+    else:
+        return None
+    if not all(isinstance(v, num) and not isinstance(v, bool) for v in (w, h)):
+        return None
+    w, h = round(w), round(h)
+    return (int(w), int(h)) if 1 <= w < 100_000 and 1 <= h < 100_000 else None
 
 
 class _Live:
@@ -689,9 +773,12 @@ class _Live:
         sid = uuid.uuid4()
         try:
             # The audio stream goes first: it sets up the screen-sharing session the video joins.
-            a = await self.display.start_audio_stream(receiver_ip, self.audio_rx.port, self.sender_ip, client_session_id=sid)
+            a = await _within_start_limit("sound", self.display.start_audio_stream(receiver_ip, self.audio_rx.port, self.sender_ip, client_session_id=sid))
             # shortcut: display 1 is the built-in screen; foldables with two panels would need the active one.
-            v = await self.display.start_video_stream(receiver_ip, self.video.port, self.sender_ip, display_id=1, client_session_id=sid)
+            v = await _within_start_limit("screen", self.display.start_video_stream(receiver_ip, self.video.port, self.sender_ip, display_id=1,
+                                                                                    client_session_id=sid))
+        except ScreenError:
+            raise
         except Exception as e:
             if getattr(e, "code", None) == MEDIA_IN_USE_CODE:
                 raise ScreenError("The iPhone won't share its screen while an app uses the camera or microphone "
@@ -765,7 +852,12 @@ class _Live:
                 if depack.config_changed:
                     c = depack.decoder_config()
                     if c:
-                        self.m._set(self.session, width=c["width"], height=c["height"])
+                        st = self.m.status
+                        # The screen's own size, once the phone has told it, stays.
+                        from_stream = st.get("width") is None or (st.get("width"), st.get("height")) == (
+                            st.get("stream_width"), st.get("stream_height"))
+                        size = {"width": c["width"], "height": c["height"]} if from_stream else {}
+                        self.m._set(self.session, stream_width=c["width"], stream_height=c["height"], **size)
                         self.m.config = config_message(c)
                         self.m._broadcast(self.m.config)
                     depack.config_changed = False
@@ -879,12 +971,16 @@ class _Live:
             if self.info is None:
                 continue
             try:
-                r = display_rotation(await asyncio.wait_for(self.info.get_display_info(), 0.8))
+                info = await asyncio.wait_for(self.info.get_display_info(), 0.8)
             except Exception:  # noqa: BLE001 - not supported by this iPhone: stop asking
                 self.info = None
                 continue
+            r = display_rotation(info)
             if r != self.m.status.get("rotation"):
                 self.m._set(self.session, rotation=r)
+            size = display_size(info)
+            if size and size != (self.m.status.get("width"), self.m.status.get("height")):
+                self.m._set(self.session, width=size[0], height=size[1])
 
     # ---- input
     async def apply(self, i: tuple) -> None:

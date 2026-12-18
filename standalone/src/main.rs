@@ -7,6 +7,8 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod agent;
+mod ax;
 mod device;
 mod feature_tests;
 mod geo;
@@ -19,6 +21,7 @@ mod profile;
 mod routing;
 mod server;
 mod store;
+mod ui;
 mod updater;
 
 use std::net::SocketAddr;
@@ -59,7 +62,8 @@ fn parse_args() -> Args {
 
 /// `--mcp`: for AI apps that start MCP servers as programs (Claude Desktop and others). Passes
 /// each message from stdin to the running app's /mcp and prints the answer; the app must be open.
-fn mcp_bridge(port: Option<u16>) {
+/// `--tools location,screen` offers only those groups of tools (see `toolsets` in ui/mcp-tools.json).
+fn mcp_bridge(port: Option<u16>, toolsets: Option<&str>) {
     use std::io::{BufRead, Write};
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let client = reqwest::Client::builder().no_proxy().build().expect("http client");
@@ -67,6 +71,10 @@ fn mcp_bridge(port: Option<u16>) {
     let urls: Vec<String> = match port {
         Some(p) => vec![format!("http://127.0.0.1:{p}/mcp")],
         None => vec![format!("http://127.0.0.1:{DEFAULT_PORT}/mcp"), "http://127.0.0.1:8765/mcp".into()],
+    };
+    let urls: Vec<String> = match toolsets {
+        Some(t) => urls.into_iter().map(|u| format!("{u}?toolsets={}", percent_encoding::utf8_percent_encode(t, percent_encoding::NON_ALPHANUMERIC))).collect(),
+        None => urls,
     };
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
@@ -115,7 +123,8 @@ fn main() {
         return;
     }
     if args.raw.iter().any(|a| a == "--mcp") {
-        return mcp_bridge(args.raw.iter().any(|a| a == "--port").then_some(args.port));
+        let tools = args.raw.iter().position(|a| a == "--tools").and_then(|i| args.raw.get(i + 1)).map(String::as_str);
+        return mcp_bridge(args.raw.iter().any(|a| a == "--port").then_some(args.port), tools);
     }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,idevice=warn".into()))

@@ -205,6 +205,23 @@ h1 { display: flex; align-items: baseline; gap: 7px; min-width: 0; margin: 0; fo
 .banner { display: flex; align-items: center; gap: 8px; margin: var(--card-gap) var(--card-inset) 0; padding: 8px 12px; font-size: 12px;
   border-radius: var(--radius-lg); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); }
 
+.agent-banner .ico { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.agent-banner .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-banner.paused { background: color-mix(in srgb, var(--warn) 12%, var(--panel)); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.agent-banner.paused .ico { color: var(--warn); }
+.agent-feed { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.agent-feed li { display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; gap: 2px 8px; padding: 5px 6px; border-radius: 6px; font-size: 12px; }
+.agent-feed li:hover { background: var(--control-hover); }
+.agent-feed .dot { width: 7px; height: 7px; align-self: center; border-radius: 50%; background: var(--border-strong); }
+.agent-feed .done .dot, .agent-feed .ok .dot { background: var(--ok); }
+.agent-feed .not_sent .dot { background: var(--warn); }
+.agent-feed .unknown .dot, .agent-feed .error .dot { background: var(--danger); }
+.agent-feed .note { color: var(--muted); }
+.agent-feed .note .dot { background: var(--accent); }
+.agent-feed time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.agent-feed .why { grid-column: 2 / -1; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.agent-tools { flex-wrap: wrap; }
+
 /* ---------- panes (collapsible sections) ---------- */
 /* Each section is a card on the darker side-menu background: a clear edge, its own header (icon
    badge, title, summary, chevron), then its body. Cards are what makes one section easy to tell from
@@ -896,6 +913,11 @@ body.mode-screen #map, body.mode-screen #player { display: none !important; }
 #mirror-canvas:not([width]) ~ :not(.mirror-skeleton), #mirror-canvas[width] ~ .mirror-skeleton { display: none; }
 .mirror-screen:has(#mirror-canvas:not([width])) { box-shadow: none; }
 .mirror-trail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mirror-caption { position: absolute; left: 50%; top: 12px; max-width: calc(100% - 24px); padding: 6px 12px; border-radius: 999px;
+  background: rgba(0, 0, 0, .72); color: #fff; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none; opacity: 0; transform: translate(-50%, -4px); transition: opacity .2s, transform .2s; }
+.mirror-caption.show { opacity: 1; transform: translate(-50%, 0); }
+.mirror-screen.reconnecting #mirror-canvas { opacity: .45; filter: grayscale(.7); transition: opacity .3s, filter .3s; }
 /* while no picture: a phone with a home screen, so the layout doesn't jump */
 .mirror-phone { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .mirror-device { font-size: 12.5px; color: var(--muted); line-height: 1.2; white-space: nowrap; }
