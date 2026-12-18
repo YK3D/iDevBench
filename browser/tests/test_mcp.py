@@ -156,6 +156,7 @@ def test_plugin_skill_matches_the_guide():
 PLUGIN_VERSIONS = {
     "1.1.0": "5e8571fba7eea6d1fd41a61446f1543959c87b6140e7239c448d754eea144f5b",
     "1.2.0": "b06f9ef43627f41df2d4ac7448bdafaec0b4efcd8f75c5292e7d1b075f3aa853",
+    "1.3.0": "c465add25781542386ba8dc267869f1b1760dcd7ccf813e1bf5681cf5a40c960",
 }
 
 

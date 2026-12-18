@@ -156,6 +156,16 @@ fn terms(input: &str) -> Option<Vec<(String, char, String)>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// A plain label followed by terms (`Display & Brightness role=button`): the label is the text
+/// before the first space after which the rest reads as terms, none of them a label.
+fn label_then_terms(input: &str) -> Option<(Option<&str>, Vec<(String, char, String)>)> {
+    input.char_indices().filter(|(_, c)| c.is_whitespace()).find_map(|(i, _)| {
+        let label = input[..i].trim();
+        let rest = terms(&input[i..])?;
+        (!label.is_empty() && rest.iter().all(|(k, _, _)| k != "label")).then_some((Some(label), rest))
+    })
+}
+
 fn text_match(op: char, val: &str) -> Result<TextMatch> {
     Ok(match op {
         '=' => TextMatch::Exact(nfc(val)),
@@ -170,13 +180,13 @@ impl Selector {
         if input.is_empty() {
             bail!("empty selector");
         }
-        let Some(terms) = terms(input) else {
+        let Some((label, terms)) = terms(input).map(|t| (None, t)).or_else(|| label_then_terms(input)) else {
             return Ok(Selector {
                 label: Some(TextMatch::Exact(nfc(input))),
                 ..Default::default()
             });
         };
-        let mut sel = Selector::default();
+        let mut sel = Selector { label: label.map(|l| TextMatch::Exact(nfc(l))), ..Default::default() };
         for (key, op, val) in terms {
             match key.as_str() {
                 "label" => sel.label = Some(text_match(op, &val)?),
@@ -441,6 +451,24 @@ mod tests {
     fn plain_string_is_exact_label_and_skips_the_application() {
         assert_eq!(ids("일반"), vec!["d"]);
         assert_eq!(ids("설정"), vec!["a"]);
+    }
+
+    #[test]
+    fn a_plain_label_can_be_followed_by_terms() {
+        let s = Selector::parse("Display & Brightness role=button").unwrap();
+        assert!(matches!(&s.label, Some(TextMatch::Exact(l)) if l == "Display & Brightness"));
+        assert_eq!(s.role.as_deref(), Some("button"));
+        let s = Selector::parse("Wi-Fi within=\"Settings\" index=0").unwrap();
+        assert!(matches!(&s.label, Some(TextMatch::Exact(l)) if l == "Wi-Fi"));
+        assert!(s.within.is_some() && s.index == Some(0));
+        // Still one label: no terms after it, or a second label.
+        for plain in ["Sort by", "a label=b", "Role = admin"] {
+            let s = Selector::parse(plain).unwrap();
+            assert!(matches!(&s.label, Some(TextMatch::Exact(l)) if l == plain), "{plain}");
+            assert!(s.role.is_none() && s.within.is_none(), "{plain}");
+        }
+        assert_eq!(ids("Wi-Fi role=button"), vec!["b"]);
+        assert_eq!(ids("Wi-Fi role=other"), Vec::<&str>::new());
     }
 
     #[test]

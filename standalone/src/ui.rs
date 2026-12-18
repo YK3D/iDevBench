@@ -7,12 +7,27 @@ use crate::ax::{
 };
 use serde_json::{json, Value};
 
-/// Where the centre of `el` is on the screenshot, as fractions (the coordinates `/api/screen/input`
+/// Where to touch `el` on the screenshot, as fractions (the coordinates `/api/screen/input`
 /// takes): an app's frames are in the screen as it is turned, the system's surfaces' in the
-/// panel's own orientation. `None` when the element has no frame, or the screen is turned and
-/// `rotation` isn't known.
+/// panel's own orientation. `None` when the element has no frame, is off the screen, or the
+/// screen is turned and `rotation` isn't known.
+///
+/// An app's element partly off the screen is touched in the middle of its visible part, and
+/// below the status bar when part of it is there (a Safari tab half above the screen got its
+/// frame's centre, under the status bar, and the touch scrolled the grid instead).
 pub fn tap_point(screen: &Screen, el: &Element, rotation: Option<u16>) -> Option<(f64, f64)> {
-    point_on(screen, el, el.frame?.center(), rotation)
+    let f = el.frame?;
+    if screen.is_system(el) {
+        return point_on(screen, el, f.center(), rotation);
+    }
+    let (w, h) = space_size(screen, el)?;
+    let clip = |top: f64, bottom: f64| {
+        let (x0, x1, y0, y1) = (f.x.max(0.0), (f.x + f.w).min(w), f.y.max(top), (f.y + f.h).min(bottom));
+        (x0 <= x1 && y0 <= y1).then_some(((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+    };
+    // Upright, the status bar and the home indicator take the top and bottom of the screen.
+    let band = if w <= h { clip(0.06 * h, 0.97 * h) } else { None };
+    point_on(screen, el, band.or_else(|| clip(0.0, h))?, rotation)
 }
 
 /// Where the point `(px, py)`, in the points of `el`'s own space, is on the screenshot.
@@ -112,7 +127,7 @@ pub fn view(screen: &Screen, rotation: Option<u16>) -> Value {
         notes.push("No elements: this screen has none to read (a game, video, the camera, or a locked phone). Use screen_screenshot.");
     }
     if !elements.is_empty() && covered < THIN && screen.locked != Some(true) {
-        notes.push("Few elements describe this screen (a web view or custom drawing): use screen_screenshot to see it.");
+        notes.push("Few elements describe this screen (it is drawn without them, as in games or maps): use screen_screenshot to see it.");
     }
     if rotation.is_none() && screen.width > screen.height {
         notes.push("The iPhone is turned and screen mirroring is off, so x and y are left out.");
@@ -128,7 +143,9 @@ const THIN: f64 = 0.1;
 
 /// How much of the screen the elements with a label or value describe, from 0 to 1: the share
 /// of points on a grid over the screen that lie in one. Containers as large as most of the screen
-/// don't count (a web view's frame says nothing about its text). After iCTRL's `ax_coverage`.
+/// don't count (a container's frame says nothing about what is in it). Settings measured about
+/// 0.4 (blank margins around its rows) and a web page in Safari 0.67, so only a screen drawn
+/// without elements comes out low. After iCTRL's `ax_coverage`.
 pub fn coverage(screen: &Screen) -> f64 {
     let (w, h) = (screen.width, screen.height);
     if w <= 0.0 || h <= 0.0 {
@@ -303,6 +320,27 @@ mod tests {
     }
 
     #[test]
+    fn partly_hidden_elements_are_touched_where_they_show() {
+        let mut s = sim_screen(Some(("com.apple.mobilesafari", "Safari")), "", false, "");
+        let pid = s.apps[0].pid;
+        for (id, frame) in [
+            ("half", (20.0, -68.5, 170.0, 260.0)), // a tab half above the screen
+            ("top", (20.0, 10.0, 40.0, 30.0)),     // only where the status bar is (a full-screen app)
+            ("gone", (20.0, -300.0, 40.0, 30.0)),
+            ("whole", (20.0, 300.0, 100.0, 50.0)),
+        ] {
+            s.elements.push(sim_el(id, "button", id, frame, pid, "app"));
+        }
+        let (w, h) = (s.width, s.height);
+        let at = |id: &str| tap_point(&s, s.by_id(id).unwrap(), Some(0));
+        let (_, y) = at("half").unwrap();
+        assert!(y > 0.06 && y < (260.0 - 68.5) / h, "{y}");
+        assert_eq!(at("top").map(|(_, y)| round3(y)), Some(round3(25.0 / h)), "the screen is the fallback");
+        assert_eq!(at("gone"), None);
+        assert_eq!(at("whole").map(|(x, y)| (round3(x), round3(y))), Some((round3(70.0 / w), round3(325.0 / h))));
+    }
+
+    #[test]
     fn selectors_pick_one_element_or_explain() {
         let s = sim_screen(Some(("com.apple.Preferences", "Settings")), "", false, "");
         let pick = |q: &str| resolve(&s, &Selector::parse(q).unwrap(), Some(0));
@@ -332,9 +370,9 @@ mod tests {
         let v = view(&settings, Some(0));
         assert!(v["coverage"].as_f64().unwrap() > THIN, "{v}");
         assert!(v.get("note").is_none_or(|n| !n.as_str().unwrap().contains("Few elements")), "{v}");
-        // A web view: one big unlabelled area and a small labelled button.
+        // A screen drawn without elements (a game, a map): one big area and a small labelled button.
         let mut web = Screen { width: 390.0, height: 844.0, apps: vec![], elements: vec![], locked: None, reader_restarted: true };
-        web.elements.push(sim_el("page", "other", "web content", (0.0, 0.0, 390.0, 844.0), 1, ""));
+        web.elements.push(sim_el("page", "other", "game", (0.0, 0.0, 390.0, 844.0), 1, ""));
         web.elements.push(sim_el("back", "button", "Back", (0.0, 50.0, 44.0, 44.0), 1, ""));
         assert!(coverage(&web) < THIN);
         let note = view(&web, Some(0))["note"].as_str().unwrap().to_string();

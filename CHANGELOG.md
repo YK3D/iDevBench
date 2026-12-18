@@ -31,9 +31,14 @@ Test builds from the `dev` branch are marked as pre-releases.
 - Fixed: reading the screen could stop working on every screen until the iPhone was replugged. When the iPhone's screen reader stops answering, the app now restarts it by itself (at most every 2 minutes), and the message no longer asks to unlock an iPhone that is unlocked.
 - Fixed: an AI agent waiting for something to appear got an error when one look at the screen failed; it now keeps looking until its time is up.
 - Fixed: the Home gesture did nothing inside apps; it now presses the Home button.
-- An AI agent is told when a screen is mostly a web page or drawing that the screen reading can't describe, so it takes a screenshot instead. An empty clipboard now reads as empty.
-- The setup check now says whether the iPhone is locked, and tries listing apps and reading the screen.
-- The Claude Code plugin is now version 1.2.0, with the tools' new names and the latest advice for agents. Update it if your agent still uses the old names.
+- An AI agent is told when a screen is drawn without buttons and text it can read (a game or a map), so it takes a screenshot instead. An empty clipboard now reads as empty.
+- The setup check now says whether the iPhone is locked, and tries listing apps and reading the screen. When the iPhone's apps or screen reading stop answering, the app and the setup check now say to restart the iPhone, which brings them back (unplugging it doesn't).
+- Fixed: an AI agent waiting for something on the screen could wait well past the time it asked for.
+- Fixed: an AI agent tapping something partly off the screen (such as a tab at the top of Safari's tab overview) could touch the status bar instead. It now touches the visible part.
+- Fixed: an AI agent scrolling through a long list could stop in the middle, thinking it had reached the end.
+- AI agents can name a button by its label followed by other details, such as "Display & Brightness role=button".
+- *Copy from iPhone* now copies the text selected on the iPhone, and otherwise what its clipboard holds.
+- The Claude Code plugin is now version 1.3.0, with the tools' new names and the latest advice for agents. Update it if your agent still uses the old names.
 - Fixed: the default map stayed blank while OpenFreeMap serves its backup map.
 - Fixed: when you started moving with the joystick, the position on the map could stay still for up to 2 seconds.
 - Fixed: in the Mirroring section, a hidden side menu could not be shown again. The phone shown before the picture arrives is now in shades of grey, with its side buttons where an iPhone has them.

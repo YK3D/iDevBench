@@ -59,6 +59,8 @@ struct AxHealth {
     restarted_at: Option<std::time::Instant>,
     /// The last restart was followed by another failed reading.
     restart_unhelpful: bool,
+    /// The last attempt to restart it failed (the app service didn't answer either).
+    restart_failed: bool,
 }
 
 impl AxHealth {
@@ -66,13 +68,14 @@ impl AxHealth {
         self.failed_last = !ok;
         if ok {
             self.restart_unhelpful = false;
+            self.restart_failed = false;
         } else if restarted {
             self.restart_unhelpful = true;
         }
     }
 }
 
-static AX_HEALTH: Mutex<AxHealth> = Mutex::new(AxHealth { failed_last: false, restarted_at: None, restart_unhelpful: false });
+static AX_HEALTH: Mutex<AxHealth> = Mutex::new(AxHealth { failed_last: false, restarted_at: None, restart_unhelpful: false, restart_failed: false });
 /// The phone's screen reader is not ended more often than this.
 const AX_RESTART_GAP: Duration = Duration::from_secs(120);
 
@@ -84,21 +87,26 @@ fn ax_restart_due(locked: Option<bool>, empty: u64, failed_last: bool, since_res
     locked == Some(false) && (failed_last || empty >= 3) && since_restart.is_none_or(|d| d >= AX_RESTART_GAP) && !unhelpful
 }
 
-/// Why no tree came, and what to do.
-fn no_tree(empty: u64, unparsed: u64, restarted: bool) -> String {
-    if restarted {
+/// Why no tree came, and what to do. `restart_failed`: the screen reader couldn't be restarted.
+/// A replug didn't bring a stuck screen reader back on a test iPhone; restarting the phone did.
+fn no_tree(empty: u64, unparsed: u64, restarted: bool, restart_failed: bool) -> String {
+    if restart_failed {
+        "The iPhone's screen reader didn't answer, and it couldn't be restarted (the iPhone's app service didn't answer either). \
+         Restart the iPhone (unplugging it isn't enough), or use screen_screenshot."
+            .into()
+    } else if restarted {
         "The iPhone's screen reader had stopped answering, so it was restarted, and it still didn't describe the screen. \
-         Unplug the iPhone and plug it back in, or use screen_screenshot."
+         Restart the iPhone (unplugging it isn't enough), or use screen_screenshot."
             .into()
     } else if unparsed > 0 {
         "The iPhone's answer about the screen wasn't understood. Try again.".into()
     } else if empty > 0 {
         "The iPhone sent no elements for this screen: it has none (games, video, the camera), or the iPhone's screen reader \
-         is stuck. Use screen_screenshot, or try again in a few seconds."
+         is stuck. Use screen_screenshot, or try again in a few seconds. If it keeps failing, restart the iPhone."
             .into()
     } else {
-        "The iPhone did not describe its screen in time. Try again in a few seconds (if it fails again, its screen reader is \
-         restarted), or use screen_screenshot."
+        "The iPhone did not describe its screen in time. Try again in a few seconds, or use screen_screenshot. \
+         If it keeps failing, restart the iPhone."
             .into()
     }
 }
@@ -433,7 +441,7 @@ async fn app_call<T>(what: &str, fut: impl std::future::Future<Output = Result<T
         Ok(Err(e @ IdeviceError::Socket(_))) => Err(Fail::from(e)),
         Ok(Err(e @ (IdeviceError::DeviceLocked | IdeviceError::PasswordProtected))) => Err(mine(idev::friendly(&e))),
         Ok(Err(e)) => Err(Fail { refused: true, ..mine(format!("{what}: {}", idev::friendly(&e))) }),
-        Err(_) => Err(mine(format!("The iPhone's app service didn't answer within {APP_CALL} s ({what}). Try again; the screen and the clipboard still work."))),
+        Err(_) => Err(mine(format!("The iPhone's app service didn't answer within {APP_CALL} s ({what}). Try again; if it keeps happening, restart the iPhone (unplugging it isn't enough)."))),
     }
 }
 
@@ -536,24 +544,35 @@ impl Conn {
             if locked == Some(true) {
                 return Err(mine(LOCKED));
             }
-            let due = {
+            let (due, mut restart_failed) = {
                 let h = AX_HEALTH.lock().unwrap();
-                ax_restart_due(locked, empty, h.failed_last, h.restarted_at.map(|t| t.elapsed()), h.restart_unhelpful)
+                (ax_restart_due(locked, empty, h.failed_last, h.restarted_at.map(|t| t.elapsed()), h.restart_unhelpful), h.restart_failed)
             };
             if !restarted && due {
-                match tokio::time::timeout(Duration::from_secs(8), self.restart_ax_daemon()).await {
-                    Ok(Ok(pid)) => {
+                // An attempt counts whether or not it works, so a stuck app service doesn't add
+                // its wait to every reading.
+                AX_HEALTH.lock().unwrap().restarted_at = Some(std::time::Instant::now());
+                let outcome = match tokio::time::timeout(Duration::from_secs(8), self.restart_ax_daemon()).await {
+                    Ok(Ok(pid)) => Ok(pid),
+                    Ok(Err(f)) => Err(f.message),
+                    Err(_) => Err("no answer".to_string()),
+                };
+                match outcome {
+                    Ok(pid) => {
                         tracing::warn!("the iPhone's screen reader (axauditd, pid {pid}) stopped answering; ended it so the phone starts a new one");
-                        AX_HEALTH.lock().unwrap().restarted_at = Some(std::time::Instant::now());
+                        AX_HEALTH.lock().unwrap().restart_failed = false;
                         restarted = true;
                         continue;
                     }
-                    Ok(Err(f)) => tracing::warn!("could not restart the iPhone's screen reader: {}", f.message),
-                    Err(_) => tracing::warn!("could not restart the iPhone's screen reader: no answer"),
+                    Err(e) => {
+                        tracing::warn!("could not restart the iPhone's screen reader: {e}");
+                        AX_HEALTH.lock().unwrap().restart_failed = true;
+                        restart_failed = true;
+                    }
                 }
             }
             AX_HEALTH.lock().unwrap().read(false, restarted);
-            return Err(mine(no_tree(empty, unparsed, restarted)));
+            return Err(mine(no_tree(empty, unparsed, restarted, restart_failed && !restarted)));
         }
     }
 
@@ -998,10 +1017,19 @@ mod tests {
         h.read(true, false);
         assert!(!h.failed_last && !h.restart_unhelpful);
         // No message asks to unlock: these come only from an unlocked phone.
-        for m in [no_tree(0, 0, false), no_tree(2, 0, false), no_tree(0, 1, false), no_tree(0, 0, true)] {
+        for m in [no_tree(0, 0, false, false), no_tree(2, 0, false, false), no_tree(0, 1, false, false), no_tree(0, 0, true, false), no_tree(0, 0, false, true)] {
             assert!(!m.to_lowercase().contains("unlock"), "{m}");
         }
-        assert!(no_tree(0, 0, true).contains("restarted"));
+        assert!(no_tree(0, 0, true, false).contains("restarted"));
+        // A failed restart says so and asks for a restart of the phone (a replug didn't help);
+        // no message promises a restart that may not come.
+        let failed = no_tree(0, 0, false, true);
+        assert!(failed.contains("couldn't be restarted") && failed.contains("Restart the iPhone"), "{failed}");
+        assert!(!no_tree(0, 0, false, false).contains("is restarted"));
+        h.read(false, false);
+        h.restart_failed = true;
+        h.read(true, false);
+        assert!(!h.restart_failed, "a good reading clears it");
     }
 
     #[test]

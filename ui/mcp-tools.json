@@ -1110,7 +1110,7 @@
    "editions": [
     "standalone"
    ],
-   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. coverage (0 to 1) is how much of the screen the labelled elements describe; when it is low (a web view or custom drawing), a note suggests a screenshot. locked: true means the iPhone is locked (Lock Screen): ask the person to unlock it. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
+   "description": "Read the iPhone's screen as elements, without mirroring (iOS 17+): the app in front (name null: one of the system's surfaces, such as the Home Screen, Control Centre, the lock screen or a system alert) and each element's id, role (button, text, text_field, search_field, switch, key, link, header, image, other), label, value, frame in points, and x, y to touch it with screen_tap. More exact than a screenshot and uses fewer tokens. Screens without elements (games, video, the camera) have none: use screen_screenshot there. coverage (0 to 1) is how much of the screen the labelled elements describe; when it is low (a screen drawn without elements, as in games or maps), a note suggests a screenshot. locked: true (or an error saying so) means the iPhone is locked (Lock Screen): ask the person to unlock it. full: true waits about half a second more for identifiers and hints; all: true adds the apps behind the one in front; offscreen: true keeps elements scrolled out of view.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1148,7 +1148,7 @@
      "selector": {
       "type": "string",
       "minLength": 1,
-      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces; a label can come first (Display & Brightness role=button)."
      }
     },
     "required": [
@@ -1177,7 +1177,7 @@
      "selector": {
       "type": "string",
       "minLength": 1,
-      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces; a label can come first (Display & Brightness role=button)."
      },
      "long_press_ms": {
       "type": "integer",
@@ -1218,7 +1218,7 @@
      "selector": {
       "type": "string",
       "minLength": 1,
-      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces; a label can come first (Display & Brightness role=button)."
      },
      "clear": {
       "type": "boolean"
@@ -1262,12 +1262,12 @@
      "until": {
       "type": "string",
       "minLength": 1,
-      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces; a label can come first (Display & Brightness role=button)."
      },
      "within": {
       "type": "string",
       "minLength": 1,
-      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces; a label can come first (Display & Brightness role=button)."
      },
      "max": {
       "type": "integer",
@@ -1301,7 +1301,7 @@
      "selector": {
       "type": "string",
       "minLength": 1,
-      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces."
+      "description": "The element's label (\"General\"; a row labelled \"Wi-Fi, HomeNet\" also matches \"Wi-Fi\"), or terms: label~=part, label/regex/, role=button, value=…, id=<id from ui_tree, or the app's identifier>, within=\"<selector>\", index=N. Combine terms with spaces; a label can come first (Display & Brightness role=button)."
      },
      "gone": {
       "type": "boolean"

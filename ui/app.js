@@ -3780,6 +3780,12 @@ async function asPng(blob) {
   return new Promise((ok) => c.toBlob(ok, "image/png"));
 }
 $("btn-mirror-copy").onclick = guard(async () => {
+  // ⌘C first, so text selected on the iPhone comes across too (nothing selected leaves its
+  // clipboard as it was). The keyboard it goes through takes a moment to attach.
+  if (mirror.ws && mirror.status.state === "on") {
+    mirrorSend({ t: "key", usage: 6, command: true });
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
   const r = await fetch("/api/clipboard?image=1", { headers: APP_CLIENT });
   const type = r.headers.get("content-type") || "";
   if (r.ok && type.startsWith("image/")) {

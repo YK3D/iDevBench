@@ -489,7 +489,7 @@ fn ui_target<'a>(screen: &'a crate::ax::tree::Screen, sel: &crate::ax::selector:
         return Err(not_sent("disabled", format!("'{}' is disabled (greyed out), so it wasn't touched.", el.label.as_deref().unwrap_or(&el.id)), vec![crate::ui::element_json(screen, el, rotation)]));
     }
     let point = crate::ui::tap_point(screen, el, rotation).ok_or_else(|| {
-        not_sent("no_point", "Can't tell where this element is on the screen (it has no frame, or the iPhone is turned and mirroring is off).", vec![])
+        not_sent("no_point", "Can't tell where to touch this element: it is off the screen (scroll it into view with ui_scroll first), has no frame, or the iPhone is turned and mirroring is off.", vec![])
     })?;
     Ok((el, point))
 }
@@ -694,6 +694,7 @@ async fn ui_scroll(State(app): State<App>, Json(b): Json<Value>) -> R {
     control_first(&app).await?;
     let (mut screen, mut rotation, simulated) = ui_screen(&app, true, full, false).await?;
     let mut scrolls = 0;
+    let mut unchanged = 0;
     loop {
         if let Some(u) = &until {
             if let Ok(el) = crate::ui::resolve(&screen, u, rotation) {
@@ -726,12 +727,22 @@ async fn ui_scroll(State(app): State<App>, Json(b): Json<Value>) -> R {
         scrolls += 1;
         let before = screen.signature();
         (screen, rotation, _) = ui_screen(&app, true, full, false).await?;
-        if screen.signature() == before {
+        if !simulated && screen.signature() == before {
+            // The phone's description can lag a swipe: look once more before calling it the end.
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            (screen, rotation, _) = ui_screen(&app, true, full, false).await?;
+        }
+        unchanged = if screen.signature() == before { unchanged + 1 } else { 0 };
+        // The end of the list: two swipes in a row that changed nothing (one may not have moved it).
+        if unchanged >= 2 {
             return Ok(Json(json!({"outcome": "done", "found": until.is_none(), "scrolls": scrolls, "at_end": true})));
         }
     }
     let found = until.is_none();
     let mut out = json!({"outcome": "done", "found": found, "scrolls": scrolls});
+    if unchanged > 0 {
+        out["at_end"] = json!(true); // the last swipe changed nothing, even on a second look
+    }
     if !found {
         out["note"] = json!(format!("Not found after {scrolls} scrolls."));
     }
@@ -754,8 +765,13 @@ async fn ui_wait_for(State(app): State<App>, Json(b): Json<Value>) -> R {
     let started = std::time::Instant::now();
     let mut last_error: Option<String> = None;
     loop {
-        // A reading that fails (the phone busy, an app still loading) counts as "not yet".
-        let read = ui_screen(&app, true, sel.needs_identifier(), false).await;
+        // A reading that fails (the phone busy, an app still loading) counts as "not yet", and one
+        // reading may not outlast the time that is left (it finishes in the background).
+        let left = limit.saturating_sub(started.elapsed()).max(std::time::Duration::from_secs(1));
+        let read = match tokio::time::timeout(left, ui_screen(&app, true, sel.needs_identifier(), false)).await {
+            Ok(read) => read,
+            Err(_) => Err(dev("The screen reading didn't finish in time.")),
+        };
         let met = match &read {
             Ok((screen, _, _)) => sel.find(screen).is_empty() == opts.gone,
             Err(e) => {
@@ -2623,6 +2639,7 @@ mod tests {
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["met"], false, "{v}");
         assert!(v["note"].as_str().unwrap().contains("The last reading of the screen failed"), "{v}");
+        assert!(v["waited_ms"].as_u64().unwrap() < 3_000, "a reading doesn't outlast the limit by much: {v}");
     }
 
     #[tokio::test]
@@ -2786,6 +2803,8 @@ mod tests {
         assert_eq!((found["structuredContent"]["found"].as_bool(), found["structuredContent"]["scrolls"].as_u64()), (Some(true), Some(0)));
         let end = call("ui_scroll", json!({"direction": "down", "until": "Bluetooth"})).await;
         assert_eq!((end["structuredContent"]["found"].as_bool(), end["structuredContent"]["at_end"].as_bool()), (Some(false), Some(true)), "{end}");
+        // The simulator's screen doesn't move: the end is called after two swipes that changed nothing, not one.
+        assert_eq!(end["structuredContent"]["scrolls"], 2, "{end}");
         let identified = call("ui_find", json!({"selector": "id=com.apple.settings.wifi"})).await;
         assert_eq!(identified["structuredContent"]["matches"][0]["label"], "Wi-Fi, HomeNet");
     }

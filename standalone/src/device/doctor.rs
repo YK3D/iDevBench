@@ -207,11 +207,15 @@ fn unlocked_check(locked: Option<bool>) -> Check {
     }
 }
 
+/// When the phone's app service or screen reader stopped answering, a replug didn't bring it
+/// back on a test iPhone; restarting the phone did.
+const RESTART_PHONE: &str = "Restart the iPhone, then check again (unplugging it isn't enough).";
+
 /// Listing the apps (the number found, or why it failed).
 fn apps_check(answer: Result<usize, String>) -> Check {
     match answer {
         Ok(n) => check("apps", "ok", format!("The app list answers ({n} apps).")),
-        Err(e) => check("apps", "warn", e).user("Unplug the iPhone, plug it back in and check again."),
+        Err(e) => check("apps", "warn", e).user(RESTART_PHONE),
     }
 }
 
@@ -222,7 +226,7 @@ fn reading_check(answer: Result<(usize, bool), String>) -> Check {
         Ok((n, false)) => check("screen_reading", "ok", format!("The screen reads ({n} elements).")),
         Ok((n, true)) => check("screen_reading", "ok", format!("The screen reads ({n} elements): the iPhone's screen reader had stopped answering, so it was restarted.")),
         Err(e) => check("screen_reading", "warn", e)
-            .user("Unplug the iPhone, plug it back in and check again.")
+            .user(RESTART_PHONE)
             .agent("screen_screenshot still shows the screen."),
     }
 }
@@ -300,7 +304,9 @@ mod tests {
         assert_eq!(unlocked_check(None).status, "warn");
 
         assert!(apps_check(Ok(42)).detail.contains("42 apps"));
-        assert_eq!(apps_check(Err("no".into())).status, "warn");
+        let apps = apps_check(Err("no".into()));
+        assert_eq!(apps.status, "warn");
+        assert!(apps.user_action.unwrap().contains("Restart the iPhone"));
         assert_eq!(reading_check(Ok((12, false))).status, "ok");
         assert!(reading_check(Ok((12, true))).detail.contains("restarted"));
         let failed = reading_check(Err("slow".into()));
